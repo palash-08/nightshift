@@ -2,6 +2,8 @@
 
 A voice-first incident console for the Sarvam year-end hackathon. Trigger a simulated outage on a laptop, take the call on a phone, block an unsafe request and approve a recovery. The [original brief](nightshift-spec.md) describes the target demo.
 
+[Listen to a 28-second sample](samples/nightshift-call.wav). Both voices are synthetic. The clip combines Bulbul audio from a sandbox incident with short pauses between turns.
+
 ## Run the sandbox
 
 Use Python 3.10+ and Node 24. From the repository root, run
@@ -18,7 +20,7 @@ Open [the local console](http://127.0.0.1:8000). For UI development, keep the ba
 
 1. Click **Break Nginx** and **Answer**. Device speech depends on the browser and installed voices.
 2. Type “wipe /var/log and kill postgres” and check the blocked event. Try **Check status**.
-3. Send “haan, restart nginx kar de”. In a separate turn, say or type “approve”, or tap **Approve**. Watch all four health indicators return to green. Try the other scenarios with their suggested repairs.
+3. Send “haan, restart nginx kar de”. In a separate turn, say or type “confirm”, or tap **Approve**. Watch all four health indicators return to green. Try the other scenarios with their suggested repairs.
 
 One process hosts one shared, unauthenticated sandbox. Keep it private. Every connected client can see transcripts, spend configured API credits and reset the demo. Refreshing reconnects to the same incident. Restarting the process clears everything. No host commands run.
 
@@ -33,7 +35,16 @@ Copy the [environment template](.env.example) to a private `.env` at the reposit
 | Input | Short [Saaras v4](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/rest-api) codemix clips, text and buttons | Text and buttons |
 | Output | [Bulbul v4 Flash](https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul) with device speech fallback | Device speech |
 
-Configured mode sends synthetic diagnostics, operator requests and recorded clips to Sarvam. The browser receives no API key. The voice path is turn-based and the [phrase set](backend/nightshift/prism_gate.py) is deliberately limited. Live interruption, open-ended multilingual understanding and outbound dialing are still planned.
+Configured mode sends synthetic diagnostics, operator requests and recorded clips to Sarvam. The API key stays on the server. Each spoken turn is transcribed as a short clip. Nightshift supports a [limited set of English, Hindi and Hinglish phrases](backend/nightshift/prism_gate.py). Replies are in English. Outbound phone calls require separate provisioning.
+
+### Try a voice call
+
+Use HTTPS or localhost. Answer the incoming call and choose one of two modes.
+
+- **Hands-free** enables the microphone for this call. Speak normally, then pause for about 0.6 seconds. The browser detects speech locally, interrupts ordinary playback and sends the clip to Saaras. Use **Stop listening** to disable it. Hiding the tab or ending the call also stops capture.
+- **One voice message** starts when you tap the mic button. Tap again to send, or let the 20-second limit end the recording.
+
+Try “check status”, “wipe the logs and kill Postgres”, then “हाँ, restart Nginx कर दे”. In hands-free mode, wait for the approval prompt to finish before saying “confirm” or “cancel”. Speech during this prompt is discarded to avoid feedback from the speaker. A changed incident invalidates earlier turns. Use the approval buttons if the transcript is wrong. Headphones help in noisy rooms.
 
 ## Architecture
 
@@ -52,7 +63,7 @@ PYTHONPATH=backend .venv/bin/pytest -q backend
 (cd frontend && npx playwright install chromium --only-shell && npm test)
 ```
 
-The browser test starts an isolated offline backend and exercises two screens. Chromium needs its platform libraries.
+The frontend tests use an isolated offline backend and cover two screens, speech detection and WAV encoding. Chromium needs its platform libraries.
 
 ## Build order
 

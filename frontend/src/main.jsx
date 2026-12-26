@@ -14,6 +14,7 @@ import {
   Headphones,
   History,
   Mic,
+  MicOff,
   MoonStar,
   Phone,
   PhoneOff,
@@ -30,7 +31,7 @@ import {
 import "@fontsource-variable/manrope";
 import "@fontsource/ibm-plex-mono/400.css";
 import "./style.css";
-import { enableSound, ring, silence, speak, useClip } from "./voice";
+import { enableSound, ring, silence, speak, useVoice } from "./voice";
 
 const scenarios = [
   ["nginx_502", CloudLightning, "Break Nginx", "502"],
@@ -361,7 +362,7 @@ function App() {
       setBusy(false);
     }
   }
-  const clip = useClip(room, send, warn);
+  const clip = useVoice(room, send, warn, online, busy);
   if (!room) return <div className="connecting">Connecting to Nightshift…</div>;
   const disabled = !online || busy || clip.loading || clip.recording;
   const completed = phase === "recovered",
@@ -479,6 +480,37 @@ function App() {
                   ))}
                   <div ref={end} />
                 </div>
+                {room.live && (
+                  <div className="voice-mode">
+                    <button
+                      type="button"
+                      className={clip.automatic ? "listening" : ""}
+                      aria-pressed={clip.automatic}
+                      disabled={!clip.automatic && (disabled || !online)}
+                      onClick={() => {
+                        device.current = true;
+                        clip.handsFree();
+                      }}
+                    >
+                      {clip.automatic ? <MicOff /> : <Mic />}
+                      {clip.automatic ? "Stop listening" : "Hands-free"}
+                    </button>
+                    <span role="status">
+                      {
+                        {
+                          off: "Tap mic for one message",
+                          starting: "Opening mic…",
+                          recording: "Recording…",
+                          speaking: "Hearing you…",
+                          processing: "Processing…",
+                          listening: room.pending
+                            ? "Reply after the prompt"
+                            : "Listening · speak to interrupt",
+                        }[clip.state]
+                      }
+                    </span>
+                  </div>
+                )}
                 {!room.pending && (
                   <div className="quick">
                     {["Check status", room.repair].map((t) => (
@@ -501,7 +533,7 @@ function App() {
                 >
                   <button
                     type="button"
-                    disabled={busy || clip.loading || !online}
+                    disabled={busy || clip.loading || !online || clip.automatic}
                     className={clip.recording ? "recording" : ""}
                     aria-label={
                       clip.recording
@@ -518,13 +550,15 @@ function App() {
                     onChange={(e) => setInput(e.target.value)}
                     maxLength={400}
                     placeholder={
-                      clip.recording
-                        ? "Recording · tap stop to send"
-                        : clip.loading
-                          ? "Processing voice…"
-                          : room.pending
-                            ? "Approve or deny…"
-                            : "Type a reply…"
+                      clip.state === "speaking"
+                        ? "Pause to send…"
+                        : clip.recording
+                          ? "Recording · tap stop to send"
+                          : clip.loading
+                            ? "Processing voice…"
+                            : room.pending
+                              ? "Confirm or cancel…"
+                              : "Type a reply…"
                     }
                   />
                   <button
@@ -537,9 +571,13 @@ function App() {
                   <button
                     type="button"
                     className="end"
-                    disabled={disabled}
+                    disabled={!online || busy}
                     aria-label="End call"
-                    onClick={() => send("hangup")}
+                    onClick={() => {
+                      clip.stop();
+                      silence();
+                      send("hangup");
+                    }}
                   >
                     <PhoneOff />
                   </button>

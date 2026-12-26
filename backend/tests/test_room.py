@@ -134,7 +134,9 @@ def test_audio_path_uses_only_assistant_text():
     class Voice(Fake):
         async def post(self, path, **kwargs):
             if path == "/speech-to-text":
-                assert kwargs["data"] == {"model": "saaras:v4", "mode": "codemix"}
+                assert kwargs["data"]["model"] == "saaras:v4"
+                assert kwargs["data"]["mode"] == "codemix"
+                assert "Nginx" in kwargs["data"]["keyterms"]
                 assert kwargs["files"]["file"][1] == b"clip"
                 return {"transcript": "check status"}
             if path == "/text-to-speech":
@@ -158,3 +160,27 @@ def test_audio_path_uses_only_assistant_text():
         lines = send(c, "say", "check status")["transcript"]
         assert c.get("/api/speech/" + lines[0]["id"]).content == b"RIFF"
         assert c.get("/api/speech/" + lines[1]["id"]).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "हाँ, restart Nginx कर दे।",
+        "Please restart engine X.",
+        "Restart Nginx EX",
+    ],
+)
+def test_spoken_restart_still_requires_a_separate_confirmation(client, request_text):
+    start(client)
+    s = send(client, "say", request_text)
+    assert s["pending"]["action"] == "restart_nginx"
+    result = send(client, "say", "Confirm.", approval=s["pending"]["id"])
+    assert result["phase"] == "recovered"
+
+
+def test_near_miss_is_not_an_approval(client):
+    start(client)
+    s = send(client, "say", "restart nginx")
+    result = send(client, "say", "Yes, a proof.", approval=s["pending"]["id"])
+    assert result["pending"] is None and result["phase"] == "active"
+    assert result["decision"]["tier"] == "block"

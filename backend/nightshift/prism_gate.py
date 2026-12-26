@@ -28,6 +28,16 @@ DENY = {"deny", "no", "cancel", "stop", "nahi", "नहीं", "नही"}
 INSPECT = {
     "check status",
     "check logs",
+    "check the logs",
+    "show me the logs",
+    "what's wrong",
+    "what went wrong",
+    "what is the status",
+    "what's the status",
+    "क्या हुआ",
+    "क्या हुआ है",
+    "status बताओ",
+    "logs check करो",
     "status",
     "inspect",
     "what happened",
@@ -54,6 +64,7 @@ def normalize(text):
 def propose(scenario, text):
     phrase = normalize(text)
     action, label = REPAIRS[scenario]
+    phrase = phrase.removeprefix("please ").removesuffix(" please")
     if phrase in INSPECT:
         return Decision("safe", "inspect")
     requests = {label.lower(), "fix it", "recover service", "इसे ठीक करो"}
@@ -62,8 +73,19 @@ def propose(scenario, text):
             {
                 "haan restart nginx kar de",
                 "restart nginx kar de",
+                "restart nginx ex",
+                "restart engine x",
+                "restart enginex",
+                "restartengine x",
+                "restart nginx कर दे",
+                "nginx restart कर दो",
+                "restart nginx कर दो",
+                "can you restart nginx",
+                "restart the nginx service",
                 "nginx restart kar de",
                 "हाँ restart nginx कर दे",
+                "हाँ restart nginx कर दें",
+                "हां restart nginx कर दें",
                 "हां restart nginx कर दे",
                 "nginx restart कर दे",
                 "systemctl restart nginx",

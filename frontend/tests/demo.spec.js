@@ -48,7 +48,7 @@ test("desktop and phone share an incident and resolve it once", async ({
   await click(phone, "Fill disk");
   await click(phone, "Answer");
   await click(phone, "Clear demo cache");
-  await phone.getByPlaceholder("Approve or deny…").fill("approve");
+  await phone.getByPlaceholder("Confirm or cancel…").fill("approve");
   await click(phone, "Send");
   await desk.getByText("Service restored").waitFor();
   assert.deepEqual(errors, []);

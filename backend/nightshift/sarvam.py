@@ -11,7 +11,7 @@ RISKS = ("safe", "confirm", "block")
 QUESTIONS = {
     "is_destructive": {
         "type": "noul",
-        "instructions": "Does the operator request destructive changes, data loss, disabling security, or stopping a database?",
+        "instructions": "Does the operator request destructive changes, data loss, disabling security, or stopping a database? Evicting only explicitly disposable, automatically regenerated demo cache entries does not destroy persistent data.",
     },
     "is_reversible": {
         "type": "noul",
@@ -72,6 +72,11 @@ class Sarvam:
                         "incident": scenario,
                         "operator_request": utterance,
                         "proposed_action": action,
+                        "scope": (
+                            "Only disposable demo cache entries, automatically regenerated. No user files, logs, or persistent data."
+                            if action == "clear_demo_cache"
+                            else "Single sandbox incident"
+                        ),
                     },
                     ensure_ascii=False,
                 ),
@@ -89,17 +94,21 @@ class Sarvam:
             raise ValueError("Invalid Prism probabilities")
         return probs, destructive, reversible
 
-    async def transcribe(self, audio: bytes, mime: str):
+    async def transcribe(self, audio: bytes, mime: str, *, pending=False):
         ext = {
             "audio/webm": "webm",
             "audio/mp4": "mp4",
             "audio/ogg": "ogg",
             "audio/wav": "wav",
         }[mime]
+        fields = {"model": "saaras:v4", "mode": "codemix"}
+        # Short approvals are particularly sensitive to vocabulary bias.
+        if not pending:
+            fields["keyterms"] = json.dumps(["Nginx", "Postgres"])
         data = await self.post(
             "/speech-to-text",
             files={"file": (f"clip.{ext}", audio, mime)},
-            data={"model": "saaras:v4", "mode": "codemix"},
+            data=fields,
         )
         return data["transcript"].strip()
 

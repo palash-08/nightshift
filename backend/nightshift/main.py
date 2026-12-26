@@ -161,7 +161,7 @@ class Room:
                 "label": label,
                 "expires": time.time() + 45,
             }
-            self.line(f"{label}? Say “approve” or “deny” within 45 seconds.")
+            self.line(f"{label}? Say “confirm” or “cancel” within 45 seconds.")
         elif verdict.source == "Prism unavailable":
             self.line("I couldn't verify that request with Prism. Nothing changed.")
         else:
@@ -264,7 +264,11 @@ def create_app(provider=None):
                 raise HTTPException(413, "Clip too long.")
             audio.extend(chunk)
         try:
-            return {"text": await provider.transcribe(bytes(audio), mime)}
+            return {
+                "text": await provider.transcribe(
+                    bytes(audio), mime, pending=room.pending is not None
+                )
+            }
         except API_ERRORS:
             raise HTTPException(502, "Transcription failed. Try typing.")
 

@@ -735,3 +735,22 @@ footer {
     transition: none !important;
   }
 }
+.voice-mode {
+  margin-top: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--faint);
+  font-size: 12px;
+}
+.voice-mode button {
+  min-height: 36px;
+  flex-shrink: 0;
+  padding-inline: 10px;
+  gap: 6px;
+}
+.voice-mode .listening {
+  background: #112e2a;
+  color: var(--mint);
+  border-color: #306455;
+}

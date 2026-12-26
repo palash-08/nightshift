@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 
-let playback, context;
+import { Turns, wave } from "./turns";
+
+let playback, context, framesReady;
+
+function speaking() {
+  return Boolean(
+    playback ||
+    window.speechSynthesis?.speaking ||
+    window.speechSynthesis?.pending,
+  );
+}
 export function silence() {
   window.speechSynthesis?.cancel();
   if (playback) {
@@ -55,79 +65,197 @@ export function speak(line, live, warn) {
     warn("Bulbul unavailable. Using device speech.");
     fallback();
   };
+  player.onended = () => {
+    if (playback === player) playback = null;
+  };
   player.onerror = failed;
   player.play().catch(failed);
 }
 
-export function useClip(room, send, warn) {
-  const [recording, setRecording] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const active = useRef(null);
-  const revision = useRef();
-  revision.current = room?.revision;
-  useEffect(
-    () => () => {
-      if (active.current) {
-        active.current.onstop = null;
-        active.current.stream.getTracks().forEach((t) => t.stop());
-        active.current = null;
-        setRecording(false);
+const constraints = {
+  audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+};
+
+export function useVoice(room, send, warn, online, busy) {
+  const [state, setState] = useState("off");
+  const session = useRef(null);
+  const latest = useRef();
+  latest.current = { room, send, busy, online };
+  const active = room?.phase === "active" && online;
+
+  function stop() {
+    const current = session.current;
+    if (!current) return;
+    session.current = null;
+    current.abort.abort();
+    clearTimeout(current.timer);
+    if (current.recorder) current.recorder.onstop = null;
+    if (current.node) {
+      current.node.port.onmessage = null;
+      current.node.disconnect();
+      current.source.disconnect();
+    }
+    current.stream?.getTracks().forEach((track) => track.stop());
+    setState("off");
+  }
+
+  useEffect(() => {
+    const hidden = () => {
+      if (document.hidden) stop();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, [active]);
+
+  useEffect(() => {
+    const current = session.current;
+    if (!current) return;
+    if (!current.automatic || !current.turns) return stop();
+    current.turns.reset();
+    current.ignoreUntil = performance.now() + 300;
+    if (!current.sending) setState("listening");
+  }, [room?.revision]);
+
+  async function submit(current, body) {
+    current.sending = true;
+    const { room: origin, send: dispatch } = latest.current;
+    setState("processing");
+    try {
+      const res = await fetch("/api/transcribe", {
+        method: "POST",
+        body,
+        signal: current.abort.signal,
+      });
+      if (!res.ok) throw Error();
+      const { text } = await res.json();
+      if (session.current !== current) return;
+      if (
+        latest.current.room.revision !== origin.revision ||
+        latest.current.busy ||
+        !latest.current.online
+      )
+        return warn("Incident changed. Please repeat your request.");
+      if (text) await dispatch("say", text);
+      else warn("No speech detected. Try again.");
+    } catch {
+      if (!current.abort.signal.aborted) {
+        stop();
+        warn("Could not transcribe. Try a shorter clip or type.");
       }
-    },
-    [room?.revision],
-  );
-  async function toggle() {
-    if (active.current) return active.current.stop();
+    } finally {
+      if (session.current === current) {
+        current.sending = false;
+        if (current.automatic) setState("listening");
+        else stop();
+      }
+    }
+  }
+
+  function listen(current) {
+    const source = context.createMediaStreamSource(current.stream);
+    const node = new AudioWorkletNode(context, "nightshift-frames");
+    const turns = new Turns(context.sampleRate);
+    Object.assign(current, { source, node, turns, ignoreUntil: 0 });
+    node.port.onmessage = ({ data }) => {
+      if (session.current !== current || current.sending) return;
+      const { room, busy, online } = latest.current;
+      const playing = speaking();
+      // Never let an approval prompt, replay or its echo confirm a change.
+      if (room.pending && playing)
+        current.ignoreUntil = performance.now() + 350;
+      if (
+        busy ||
+        !online ||
+        room.phase !== "active" ||
+        performance.now() < current.ignoreUntil
+      ) {
+        if (turns.started) setState("listening");
+        turns.reset();
+        return;
+      }
+      const result = turns.push(data, playing);
+      if (result === "start") {
+        silence();
+        setState("speaking");
+      } else if (result === "too-long") {
+        stop();
+        warn("Voice message too long. Please try a shorter request.");
+      } else if (result) {
+        submit(current, wave(result, context.sampleRate));
+      }
+    };
+    source.connect(node).connect(context.destination);
+    setState("listening");
+  }
+
+  async function start(automatic) {
+    if (session.current || !active || busy) return;
     if (!room.live)
       return warn(
         "Add a Sarvam key for voice messages. Text and quick replies work now.",
       );
-    if (!navigator.mediaDevices || !window.MediaRecorder)
+    if (!navigator.mediaDevices)
       return warn("Use HTTPS or localhost for microphone access.");
-    silence();
-    setLoading(true);
-    let stream;
+    warn("");
+    enableSound();
+    if (!automatic) silence();
+    const current = { automatic, abort: new AbortController() };
+    session.current = current;
+    setState("starting");
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (revision.current !== room.revision) {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (session.current !== current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      current.stream = stream;
+      stream.getAudioTracks()[0].onended = () => {
+        if (session.current === current) stop();
+      };
+      if (automatic) {
+        framesReady ??= context.audioWorklet.addModule("/frames.js");
+        await framesReady;
+        if (session.current === current) listen(current);
+        return;
+      }
       const recorder = new MediaRecorder(stream);
+      current.recorder = recorder;
       const chunks = [];
       recorder.ondataavailable = (e) => chunks.push(e.data);
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        active.current = null;
-        setRecording(false);
-        setLoading(true);
-        try {
-          const body = new Blob(chunks, { type: recorder.mimeType });
-          const res = await fetch("/api/transcribe", { method: "POST", body });
-          if (!res.ok) throw Error();
-          const { text } = await res.json();
-          if (revision.current !== room.revision)
-            return warn("Incident changed. Please record again.");
-          if (text) await send("say", text);
-          else warn("No speech detected. Try again.");
-        } catch {
-          warn("Could not transcribe. Try a shorter clip or type.");
-        } finally {
-          setLoading(false);
-        }
+        if (session.current === current)
+          submit(current, new Blob(chunks, { type: recorder.mimeType }));
       };
       recorder.start();
-      active.current = recorder;
-      setRecording(true);
-      setTimeout(() => {
+      setState("recording");
+      current.timer = setTimeout(() => {
         if (recorder.state === "recording") recorder.stop();
       }, 20000);
     } catch {
-      stream?.getTracks().forEach((t) => t.stop());
+      if (session.current !== current) return;
+      stop();
       warn("Microphone unavailable. Check permissions or type a reply.");
-    } finally {
-      setLoading(false);
     }
   }
-  return { recording, loading, toggle };
+
+  return {
+    state,
+    stop,
+    automatic: Boolean(session.current?.automatic),
+    recording: state === "recording" || state === "speaking",
+    loading: state === "starting" || state === "processing",
+    toggle: () => {
+      if (state === "recording") {
+        if (session.current.recorder.state === "recording")
+          session.current.recorder.stop();
+      } else start(false);
+    },
+    handsFree: () => (session.current ? stop() : start(true)),
+  };
 }
