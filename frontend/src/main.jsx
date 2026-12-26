@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  Bot,
   Box,
   Boxes,
   Check,
@@ -10,6 +11,7 @@ import {
   CloudLightning,
   Cpu,
   Database,
+  Eye,
   HardDrive,
   Headphones,
   History,
@@ -18,6 +20,8 @@ import {
   MoonStar,
   Phone,
   PhoneOff,
+  Radar,
+  Radio,
   RotateCcw,
   Send,
   Server,
@@ -26,6 +30,8 @@ import {
   Terminal,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
@@ -38,7 +44,13 @@ const scenarios = [
   ["cpu_99", Cpu, "Spike CPU", "99%"],
   ["disk_100", HardDrive, "Fill disk", "100%"],
 ];
-const icons = { nginx: Server, api: Box, postgres: Database, disk_cpu: Cpu };
+const icons = {
+  nginx: Server,
+  api: Box,
+  postgres: Database,
+  disk_cpu: Cpu,
+  worker: Cpu,
+};
 const clock = (ms) =>
   new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
 const phaseNames = {
@@ -47,7 +59,25 @@ const phaseNames = {
   paused: "Call ended",
   recovered: "Service restored",
   active: "On call",
+  verifying: "Verifying recovery",
+  investigating: "Investigating",
 };
+const policyNames = {
+  assisted: "Assisted",
+  autonomous: "Autonomous",
+  observe: "Observe",
+};
+const waitingForAgent = (monitor) =>
+  Boolean(monitor) &&
+  !monitor.online &&
+  (monitor.detail === "Waiting for agent" ||
+    (!monitor.detail && !monitor.failures && !monitor.successes));
+const statusLabel = (service) =>
+  service.status === "healthy"
+    ? "Healthy"
+    : service.status === "unknown"
+      ? service.detail || "Unknown"
+      : (service.detail || "Critical").split(";")[0];
 function Landscape() {
   return (
     <svg
@@ -127,27 +157,34 @@ function Orb({ phase }) {
 }
 
 function Health({ services }) {
-  const healthy = services.filter((s) => s.status === "healthy").length;
+  const list = services || [];
+  const healthy = list.filter((s) => s.status === "healthy").length;
+  const critical = list.some((s) => s.status === "critical");
+  const tone = !list.length
+    ? ""
+    : healthy === list.length
+      ? "safe"
+      : critical
+        ? "block"
+        : "confirm";
   return (
     <section className="panel health">
       <div className="heading">
         <Activity />
         Service health{" "}
-        <span className={"ml-auto tiny " + (healthy === 4 ? "safe" : "block")}>
-          {healthy}/4 healthy
+        <span className={"ml-auto tiny " + tone}>
+          {list.length ? `${healthy}/${list.length} healthy` : "Waiting"}
         </span>
       </div>
-      <div className="services">
-        {services.map((s) => {
-          const Icon = icons[s.id];
+      <div className={"services" + (list.length === 1 ? " single" : "")}>
+        {list.map((s) => {
+          const Icon = icons[s.id] || Server;
           return (
             <div key={s.id} className={"service " + s.status} title={s.detail}>
               <Icon />
               <div>
                 <strong>{s.name}</strong>
-                <small>
-                  {s.status === "critical" ? s.detail.split(";")[0] : "Healthy"}
-                </small>
+                <small>{statusLabel(s)}</small>
               </div>
               <b className="dot ml-auto" />
             </div>
@@ -155,6 +192,54 @@ function Health({ services }) {
         })}
       </div>
     </section>
+  );
+}
+
+function MonitorBar({ monitor }) {
+  const waiting = waitingForAgent(monitor);
+  const PolicyIcon =
+    monitor.policy === "observe"
+      ? Eye
+      : monitor.policy === "autonomous"
+        ? Bot
+        : ShieldCheck;
+  return (
+    <div className="sim monitor">
+      <div>
+        <h1>Live monitor</h1>
+        <p className="muted">
+          {waiting
+            ? "Waiting for agent"
+            : monitor.detail || "Watching the worker."}
+        </p>
+      </div>
+      <div className="monitor-stats">
+        <span className={"chip policy " + monitor.policy}>
+          <PolicyIcon />
+          {policyNames[monitor.policy] || monitor.policy}
+        </span>
+        <span className={"chip " + (monitor.online ? "safe" : "block")}>
+          {monitor.online ? <Wifi /> : <WifiOff />}
+          {waiting
+            ? "Waiting for agent"
+            : monitor.online
+              ? "Agent online"
+              : "Agent offline"}
+        </span>
+        <span className="chip">
+          <Radar />
+          {monitor.managed ? "Managed worker" : "Read-only probe"}
+        </span>
+        <span className="chip">
+          <code>
+            {monitor.successes} ok · {monitor.failures} fail
+          </code>
+        </span>
+        <span className={"chip " + (monitor.attempted ? "confirm" : "")}>
+          {monitor.attempted ? "Restart attempted" : "No restart yet"}
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -278,6 +363,9 @@ function App() {
   const phase = room?.phase,
     active = phase === "active";
   const latest = room?.transcript.at(-1);
+  const monitor = room?.monitor;
+  const liveMode = Boolean(monitor);
+  const awaitingAgent = waitingForAgent(monitor);
   useEffect(() => {
     let socket,
       retry,
@@ -316,7 +404,7 @@ function App() {
   useEffect(() => {
     if (!active && phase !== "recovered") {
       silence();
-      device.current = false;
+      if (phase !== "verifying") device.current = false;
       setInput("");
       return;
     }
@@ -374,44 +462,50 @@ function App() {
           <MoonStar />
           Nightshift
         </div>
-        <span className="mode">
-          <Boxes />
-          Sandbox
+        <span className={"mode" + (liveMode ? " live" : "")}>
+          {liveMode ? <Radio /> : <Boxes />}
+          {liveMode ? "Live" : "Sandbox"}
         </span>
         <div className={"ml-auto connection " + (online ? "safe" : "block")}>
           <b className="dot" />
           {online ? "Connected" : "Reconnecting"}
         </div>
-        <button
-          className="reset"
-          disabled={disabled || phase === "standby"}
-          onClick={() => send("reset")}
-        >
-          <RotateCcw />
-          Reset
-        </button>
+        {!liveMode && (
+          <button
+            className="reset"
+            disabled={disabled || phase === "standby"}
+            onClick={() => send("reset")}
+          >
+            <RotateCcw />
+            Reset
+          </button>
+        )}
       </header>
       <main>
-        <div className="sim">
-          <div>
-            <h1>On-call console</h1>
-            <p className="muted">Trigger an incident to test the response.</p>
+        {liveMode ? (
+          <MonitorBar monitor={monitor} />
+        ) : (
+          <div className="sim">
+            <div>
+              <h1>On-call console</h1>
+              <p className="muted">Trigger an incident to test the response.</p>
+            </div>
+            <div className="scenarios">
+              {scenarios.map(([key, Icon, name, value]) => (
+                <button
+                  key={key}
+                  className={room.scenario === key ? "selected" : ""}
+                  disabled={disabled || !!room.scenario}
+                  onClick={() => send("trigger", key)}
+                >
+                  <Icon />
+                  {name}
+                  <code>{value}</code>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="scenarios">
-            {scenarios.map(([key, Icon, name, value]) => (
-              <button
-                key={key}
-                className={room.scenario === key ? "selected" : ""}
-                disabled={disabled || !!room.scenario}
-                onClick={() => send("trigger", key)}
-              >
-                <Icon />
-                {name}
-                <code>{value}</code>
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
         <div className="gridwrap">
           <section className={"panel call " + phase}>
             <Landscape />
@@ -434,24 +528,43 @@ function App() {
             <div className="hero">
               <Orb phase={phase} />
               <h2>
-                {busy && phase === "standby"
-                  ? "Checking services…"
-                  : phaseNames[phase]}
+                {awaitingAgent && phase === "standby"
+                  ? "Waiting for agent"
+                  : busy && phase === "standby"
+                    ? "Checking services…"
+                    : phaseNames[phase] || "On standby"}
               </h2>
               <p>
                 {
                   {
-                    standby: "All systems healthy",
+                    standby: awaitingAgent
+                      ? monitor.detail ||
+                        "Start the Nightshift agent to send the first health sample."
+                      : liveMode
+                        ? monitor.online
+                          ? monitor.detail || "Worker is healthy"
+                          : "Agent offline · last known worker state"
+                        : "All systems healthy",
                     ringing:
                       "Nightshift · " +
-                      room.services.find((s) => s.status === "critical")?.name +
+                      (room.services.find((s) => s.status === "critical")
+                        ?.name ||
+                        room.services[0]?.name ||
+                        "Worker") +
                       " alert",
                     paused: "Incident still open",
                     recovered: latest?.text,
                     active:
-                      room.triage +
+                      (room.triage || "Live diagnosis") +
                       " · " +
                       (room.live ? "Sarvam voice" : "Device speech"),
+                    verifying:
+                      "Waiting for three healthy samples" +
+                      (monitor
+                        ? " · " + Math.min(3, monitor.successes || 0) + "/3"
+                        : ""),
+                    investigating:
+                      monitor?.detail || "Diagnosing the worker failure",
                   }[phase]
                 }
               </p>
@@ -513,7 +626,7 @@ function App() {
                 )}
                 {!room.pending && (
                   <div className="quick">
-                    {["Check status", room.repair].map((t) => (
+                    {["Check status", room.repair].filter(Boolean).map((t) => (
                       <button
                         key={t}
                         disabled={disabled}
@@ -558,7 +671,9 @@ function App() {
                             ? "Processing voice…"
                             : room.pending
                               ? "Confirm or cancel…"
-                              : "Type a reply…"
+                              : liveMode
+                                ? "Ask about the incident…"
+                                : "Type a reply…"
                     }
                   />
                   <button
@@ -631,6 +746,17 @@ function App() {
                     {audio && !muted ? "Test ringtone" : "Enable ringtone"}
                   </button>
                 )}
+                {phase === "investigating" && (
+                  <p className="muted wait-note">Diagnosing the worker…</p>
+                )}
+                {phase === "verifying" && (
+                  <p className="muted wait-note">
+                    Waiting for three healthy samples
+                    {monitor
+                      ? " · " + Math.min(3, monitor.successes || 0) + "/3"
+                      : ""}
+                  </p>
+                )}
               </div>
             )}
           </section>
@@ -647,7 +773,13 @@ function App() {
               ? "Sarvam API configured"
               : "Offline demo · Local rules and device speech"}
           </span>
-          <span>Simulated services only</span>
+          <span>
+            {liveMode
+              ? monitor.managed
+                ? "Managed disposable worker"
+                : "Live worker monitor"
+              : "Simulated services only"}
+          </span>
         </footer>
       </main>
       {error && (

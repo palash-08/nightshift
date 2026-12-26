@@ -12,3 +12,5 @@ dist/
 test-results/
 playwright-report/
 .ruff_cache/
+nightshift.sqlite3*
+agent/nightshift-agent

@@ -113,9 +113,15 @@ header {
 .mode svg,
 .quick svg,
 .entry svg,
-.reset svg {
+.reset svg,
+.chip svg {
   width: 14px;
   height: 14px;
+}
+.mode.live {
+  border-color: #2f5a4c;
+  background: #163028;
+  color: var(--mint);
 }
 .connection {
   gap: 9px;
@@ -163,6 +169,57 @@ footer {
   border-color: #904650;
   color: var(--red);
   background: #331d29;
+}
+.monitor {
+  align-items: flex-start;
+}
+.monitor-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 640px;
+}
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid #303749;
+  border-radius: 10px;
+  background: #131823;
+  color: #d5d9ea;
+  font-size: 12px;
+  font-weight: 600;
+}
+.chip.policy.assisted {
+  color: var(--amber);
+  border-color: #56442e;
+  background: #2c251c;
+}
+.chip.policy.autonomous {
+  color: var(--mint);
+  border-color: #2f5a4c;
+  background: #163028;
+}
+.chip.policy.observe {
+  color: var(--accent);
+  border-color: #383954;
+  background: #202039;
+}
+.chip.safe {
+  color: var(--mint);
+}
+.chip.block {
+  color: var(--red);
+}
+.chip.confirm {
+  color: var(--amber);
+}
+.wait-note {
+  margin: 0;
+  font-size: 13px;
 }
 .gridwrap {
   display: grid;
@@ -216,6 +273,9 @@ aside {
   gap: 10px;
   margin-top: 18px;
 }
+.services.single {
+  grid-template-columns: 1fr;
+}
 .service {
   padding: 14px;
   border: 1px solid #262d3d;
@@ -243,6 +303,14 @@ aside {
 .critical {
   border-color: #733849;
   background: #2e1b27;
+}
+.unknown {
+  border-color: #5a4a2c;
+  background: #241f18;
+}
+.unknown .dot,
+.unknown small {
+  color: var(--amber);
 }
 .dot {
   width: 7px;
@@ -417,8 +485,16 @@ aside {
   background: white;
 }
 .active .signal i,
-.ringing .signal i {
+.ringing .signal i,
+.verifying .signal i,
+.investigating .signal i {
   animation: pulse 1s ease-in-out infinite alternate;
+}
+.investigating .signal {
+  background: linear-gradient(150deg, #f3c26d, #c9843a 60%, #8a5a22);
+}
+.verifying .signal {
+  background: linear-gradient(150deg, #8ee0c4, #3eae8d 60%, #1f7a64);
 }
 .ringing.orb:before,
 .ringing.orb:after {
@@ -589,6 +665,10 @@ footer {
     gap: 18px;
     margin: 22px 0;
   }
+  .monitor-stats {
+    max-width: none;
+    justify-content: flex-start;
+  }
   header,
   main {
     padding: 0 20px;
@@ -641,9 +721,20 @@ footer {
   h1 {
     font-size: 23px;
   }
-  .scenarios {
+  .scenarios,
+  .monitor-stats {
     width: 100%;
     gap: 6px;
+  }
+  .monitor-stats {
+    justify-content: flex-start;
+  }
+  .chip {
+    flex: 1 1 calc(50% - 6px);
+    justify-content: center;
+    min-height: 38px;
+    padding: 0 8px;
+    font-size: 11px;
   }
   .scenarios button {
     flex: 1;

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import httpx
 
 REPAIRS = {
+    "worker_down": ("restart_worker", "Restart worker"),
     "nginx_502": ("restart_nginx", "Restart Nginx"),
     "cpu_99": ("restart_worker", "Restart worker"),
     "disk_100": ("clear_demo_cache", "Clear demo cache"),
@@ -65,6 +66,23 @@ def propose(scenario, text):
     phrase = normalize(text)
     action, label = REPAIRS[scenario]
     phrase = phrase.removeprefix("please ").removesuffix(" please")
+    if scenario == "worker_down" and phrase.startswith(
+        (
+            "why ",
+            "what ",
+            "when ",
+            "how ",
+            "did ",
+            "is ",
+            "was ",
+            "kya ",
+            "kyun ",
+            "क्या ",
+            "क्यों ",
+        )
+    ):
+        # Questions can only enter the read-only path. Prism still vets the full request.
+        return Decision("safe", "inspect")
     if phrase in INSPECT:
         return Decision("safe", "inspect")
     requests = {label.lower(), "fix it", "recover service", "इसे ठीक करो"}

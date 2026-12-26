@@ -10,7 +10,7 @@ Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https:
 > **You** — हाँ, restart Nginx कर दे।<br>
 > **Nightshift** — Restart Nginx? Say “confirm” or “cancel” within 45 seconds.
 
-Both voices in the sample are synthetic. The current prototype uses **simulated services** and optional live Sarvam APIs. It runs no shell commands, monitors no real hosts and places no telephone calls.
+Both voices in the sample are synthetic. The default sandbox uses simulated services. **[Private monitoring mode](docs/real-hosts.md)** connects a Go agent to a real HTTP endpoint and uses DeepSeek V4.1 Flash via Sarvam Token Factory for diagnosis and follow-up questions. You can test automatic recovery on a disposable worker. Other services are read-only. Calls run in the browser.
 
 ## Quick start
 
@@ -39,7 +39,7 @@ Open [the console](http://127.0.0.1:8000) in two tabs to see the same incident f
 | Spike CPU | A runaway worker using 99% CPU | Restart the worker |
 | Fill disk | A full disk caused by disposable cache entries | Clear the demo cache |
 
-> **Keep the demo private.** Each server process hosts one shared room without authentication. Anyone with access can read transcripts, approve simulated repairs, reset the room and spend configured API credits. Restarting the server clears the room.
+> **Keep the demo private.** Each sandbox process hosts one shared room without authentication. Anyone with access can read transcripts, approve simulated repairs, reset the room and spend configured API credits. Restarting the server clears the room.
 
 ## Enable Sarvam
 
@@ -73,7 +73,7 @@ The [FastAPI controller](backend/nightshift/main.py) owns incident state. The [R
 
 The [safety gate](backend/nightshift/prism_gate.py) maps recognized phrases to a small set of named actions. Read-only checks run immediately. Each repair requires a separate, single-use approval bound to the incident and action. Approval expires after 45 seconds and is discarded on denial, replacement, hangup or reset.
 
-Prism can veto a proposed action. It cannot expand the local allowlist or waive confirmation. If configured Prism scoring fails, Nightshift blocks the request. Only the [in-memory simulator](backend/nightshift/sandbox.py) can change state.
+Prism can veto a proposed action. It cannot expand the local allowlist or waive confirmation. If configured Prism scoring fails, Nightshift blocks the request. In sandbox mode only the [in-memory simulator](backend/nightshift/sandbox.py) changes state. In private monitoring mode the operator can explicitly pre-authorize a single verified demo-worker restart.
 
 ## Development
 
@@ -86,4 +86,4 @@ PYTHONPATH=backend .venv/bin/pytest -q backend
 
 The frontend suite starts its own offline backend and checks two-screen coordination, speech detection and WAV encoding. Chromium also needs its platform libraries.
 
-For a private phone demo, restrict access to trusted devices and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to provide HTTPS for the loopback server. See the [Android test checklist](docs/android.md), [real-host design notes](docs/real-hosts.md) and [original hackathon brief](nightshift-spec.md) for planned work.
+For a private phone demo, restrict access to trusted devices and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to provide HTTPS for the loopback server. See the [Android test checklist](docs/android.md), [private monitor setup](docs/real-hosts.md) and [original hackathon brief](nightshift-spec.md) for planned work.
