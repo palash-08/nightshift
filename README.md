@@ -1,6 +1,6 @@
 # Nightshift
 
-**Handle a 3 AM outage by voice.** Nightshift rings in your browser, explains what broke in a sentence or two, and waits for your approval before attempting a recovery.
+**Handle a 3 AM outage by voice.** Nightshift rings in your browser or the foreground Android app, explains what broke in a sentence or two, and waits for your approval before attempting a recovery.
 
 Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https://raw.githubusercontent.com/palash-08/nightshift/main/samples/nightshift-call.wav) · [Run locally](#quick-start) · [Enable Sarvam](#enable-sarvam)
 
@@ -10,7 +10,7 @@ Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https:
 > **You** — हाँ, restart Nginx कर दे।<br>
 > **Nightshift** — Restart Nginx? Say “confirm” or “cancel” within 45 seconds.
 
-Both voices in the sample are synthetic. The default sandbox uses simulated services. **[Private monitoring mode](docs/real-hosts.md)** connects a Go agent to a real HTTP endpoint and uses DeepSeek V4.1 Flash via Sarvam Token Factory for diagnosis and follow-up questions. You can test automatic recovery on a disposable worker. Other services are read-only. Calls run in the browser.
+Both voices in the sample are synthetic. The default sandbox uses simulated services. **[Private monitoring mode](docs/real-hosts.md)** connects a Go agent to a real HTTP endpoint and uses DeepSeek V4.1 Flash via Sarvam Token Factory for diagnosis and follow-up questions. You can test automatic recovery on a disposable worker. Other services are read-only. [Build and connect the Android app](docs/android.md) for voice messages and approvals.
 
 ## Quick start
 

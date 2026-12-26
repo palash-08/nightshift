@@ -14,3 +14,10 @@ playwright-report/
 .ruff_cache/
 nightshift.sqlite3*
 agent/nightshift-agent
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/local.properties
+*.keystore
+*.jks
+*.apk
