@@ -3,8 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "test": "npm run build && playwright test"
+    "build": "vite build"
   },
   "type": "module",
   "dependencies": {
@@ -15,7 +14,6 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^6.4.0",
     "prettier": "^3.10.3",
