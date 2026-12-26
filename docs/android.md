@@ -1,6 +1,6 @@
 # Android operator app
 
-The Kotlin and Jetpack Compose app connects to the same room as the web console. It checks for changes every two seconds while open. Keep the app visible and the screen unlocked to hear incoming incidents. Background push, lock-screen calls and full-duplex VoIP are still pending.
+The Kotlin and Jetpack Compose app connects to the same room as the web console. It checks for changes every two seconds while open. For lock-screen notifications, enable background alerts for the current session.
 
 ## Build and connect
 
@@ -14,13 +14,21 @@ cd android
 Install `app/build/outputs/apk/debug/app-debug.apk` on Android 8.0 or later. The debug APK is for private testing.
 
 1. Start the [sandbox](../README.md#quick-start) or [private monitor](real-hosts.md). Keep the controller on loopback and use a private HTTPS origin reachable from your phone, such as Tailscale Serve. For an emulator on the controller host, use `http://10.0.2.2:8000` with the sandbox. Change the port to match your server.
-2. Enter the origin without an API path. Leave the password empty in the sandbox. For monitoring use the operator password. The app remembers only the address. Reconnect after activity recreation. The agent token and Sarvam key stay off the phone.
+2. Enter the origin without an API path. Leave the password empty in the sandbox. For monitoring use the operator password. The app remembers only the address. Reconnect after process death or after activity recreation with alerts disabled. The agent token and Sarvam key stay off the phone.
 3. Trigger **Break Nginx** on either screen in sandbox mode. Answer on Android to hear the brief. Tap **Mic**, speak, then tap **Send voice** or **Discard**. The countdown shows when the clip will send automatically at 20 seconds. Switching away cancels unfinished recording and stops playback.
 4. Try `check status`, then `restart nginx`. Read the proposed action and approve or deny within 45 seconds. Replies carry the revision and approval ID from when you started speaking. If another screen changed the incident, review the new state before replying again.
 
 Expand **Safety** to see the recovery policy, the latest decision and its source, and the six most recent audit entries in local time. Probability bars appear only for scores returned by the controller. A local rule can block a request even when Prism assigns a low block probability.
 
 Without a server-side Sarvam key, use typed replies and buttons. Audio uses the controller's transcription and speech endpoints and may consume credits. **Leave** disconnects this phone. **Hang up** changes the shared call state.
+
+## Background alerts
+
+Tap **Enable background alerts** on the connected screen. Grant notification permission if prompted. Wait for **Alerts connected**, lock your phone and trigger a sandbox incident from the web console. The phone should display **Incoming incident** without exposing the transcript, service name or credentials. Unlock to **Answer** or **Decline**. Nightshift checks the current revision and ringing phase before sending either action. A decline pauses the shared call. Repair approvals remain inside the app. Microphone capture still requires an explicit tap.
+
+The ongoing notification reports connection status. Select **Stop alerts** there, tap **Stop** in the app, or **Leave** the room to end monitoring on this phone. If the connection drops, the service clears the alert and retries after 1, 2, 4, 8, 16 and then 30 seconds. It reads the latest snapshot on reconnect. Short incidents resolving during an outage can be missed.
+
+The private demo uses a user-started [special-use foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types) and an authenticated WebSocket at `/api/live` in monitor mode. Allow WebSocket upgrades through your HTTPS proxy. This needs no Firebase project. A process kill or reboot ends the session. Battery restrictions, Doze, notification settings and Do Not Disturb can delay or silence delivery. There is no system dialer, full-screen takeover or continuous voice connection. Verify behavior on a phone before relying on this for paging.
 
 ## Browser alternative
 
@@ -38,4 +46,5 @@ Start with Chrome on your Android phone. Keep the tab open on the same private H
 - [ ] On Wi-Fi and mobile data, connect through Tailscale and verify HTTPS, audio, microphone permission denial, and typed fallback.
 - [ ] Trigger Nginx from the laptop. Answer on the phone. Confirm only the intended device speaks and a second approval is rejected.
 - [ ] Switch apps, lock the screen, reconnect and let an approval expire. Confirm no old voice clip can execute a new request.
+- [ ] With alerts enabled, test notification denial, lock-screen Answer and Decline, stale notifications after another device answers, reconnect and Stop alerts.
 - [ ] Separately test a real phone call with the screen locked, battery saver enabled and Do Not Disturb on and off. Record missed calls and time to ring.

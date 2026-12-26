@@ -6,6 +6,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +16,8 @@ import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class Room(
     val revision: String,
@@ -72,10 +77,67 @@ class Controller(url: String, password: String) {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
+    private val watchClient =
+        client.newBuilder()
+            .pingInterval(WATCH_PING_SECONDS, TimeUnit.SECONDS)
+            .build()
     private val outstanding = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+    private val watches = ConcurrentHashMap.newKeySet<Watch>()
     @Volatile private var closed = false
 
     fun state(): Room = parseRoom(get("/api/state"))
+
+    fun watch(onRoom: (Room) -> Unit, onClosed: () -> Unit): () -> Unit {
+        if (closed) return {}
+        val handle = Watch()
+        val cancel: () -> Unit = {
+            watches.remove(handle)
+            handle.cancel()
+        }
+        val finish = {
+            if (handle.ended.compareAndSet(false, true)) {
+                watches.remove(handle)
+                onClosed()
+            }
+        }
+        watches.add(handle)
+        if (closed) {
+            cancel()
+            return {}
+        }
+        val listener =
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (handle.ended.get()) return
+                    val room =
+                        try {
+                            parseRoom(text)
+                        } catch (_: Exception) {
+                            return
+                        }
+                    if (!handle.ended.get()) onRoom(room)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!handle.ended.get()) webSocket.close(1000, null)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    finish()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    finish()
+                }
+            }
+        val socket = watchClient.newWebSocket(request("/api/live").get().build(), listener)
+        handle.socket.set(socket)
+        if (closed || handle.ended.get()) {
+            cancel()
+            return {}
+        }
+        return cancel
+    }
 
     fun event(room: Room, kind: String, value: String = ""): Room {
         val body =
@@ -98,6 +160,8 @@ class Controller(url: String, password: String) {
 
     fun close() {
         closed = true
+        watches.toList().forEach { it.cancel() }
+        watches.clear()
         outstanding.forEach { it.cancel() }
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
@@ -143,7 +207,18 @@ class Controller(url: String, password: String) {
         }
     }
 
+    private class Watch {
+        val ended = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>()
+
+        fun cancel() {
+            ended.set(true)
+            socket.getAndSet(null)?.cancel()
+        }
+    }
+
     companion object {
+        private const val WATCH_PING_SECONDS = 25L
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private val MP4 = "audio/mp4".toMediaType()
         private val LOCAL_HTTP = setOf("localhost", "127.0.0.1", "10.0.2.2")

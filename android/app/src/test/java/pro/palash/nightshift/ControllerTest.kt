@@ -1,6 +1,9 @@
 package pro.palash.nightshift
 
 import okhttp3.Credentials
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -15,7 +18,10 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class ControllerTest {
@@ -488,6 +494,226 @@ class ControllerTest {
             )
         assertNull(blankPolicyAndSource.policy)
         assertNull(blankPolicyAndSource.decision)
+    }
+
+    @Test
+    fun watchSendsBasicAuthAndReceivesSnapshotsAndChanges() {
+        controller.close()
+        controller = Controller(origin(), "operator-password")
+        val received = CopyOnWriteArrayList<Room>()
+        val clientMessages = CopyOnWriteArrayList<String>()
+        val twoSnapshots = CountDownLatch(2)
+        val serverClosed = CountDownLatch(1)
+        val closedCount = AtomicInteger(0)
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send(sandboxJson(phase = "standby"))
+                        webSocket.send(monitorJson())
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        clientMessages.add(text)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        serverClosed.countDown()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        serverClosed.countDown()
+                    }
+                },
+            ),
+        )
+
+        val cancel =
+            controller.watch(
+                onRoom = { room ->
+                    received.add(room)
+                    twoSnapshots.countDown()
+                },
+                onClosed = { closedCount.incrementAndGet() },
+            )
+
+        assertTrue("expected two room snapshots", twoSnapshots.await(5, TimeUnit.SECONDS))
+        val recorded = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", recorded.method)
+        assertEquals("/api/live", recorded.path)
+        assertEquals(
+            Credentials.basic("nightshift", "operator-password"),
+            recorded.getHeader("Authorization"),
+        )
+        assertEquals(2, received.size)
+        assertEquals("rev-1", received[0].revision)
+        assertEquals("standby", received[0].phase)
+        assertEquals("rev-2", received[1].revision)
+        assertEquals("active", received[1].phase)
+        assertTrue(received[1].monitor)
+        assertEquals("assisted", received[1].policy)
+        assertEquals("approve-1", received[1].pending?.id)
+        assertTrue(clientMessages.isEmpty())
+
+        cancel()
+        assertTrue("expected server socket shutdown", serverClosed.await(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        assertEquals(0, closedCount.get())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun watchIgnoresMalformedPayloadsAndContinuesStreaming() {
+        val received = CopyOnWriteArrayList<Room>()
+        val validSnapshot = CountDownLatch(1)
+        val serverClosed = CountDownLatch(1)
+        val closedCount = AtomicInteger(0)
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("not json")
+                        webSocket.send("{}")
+                        webSocket.send("""{"revision":"bad","phase":"active"}""")
+                        webSocket.send(sandboxJson(phase = "recovered"))
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        serverClosed.countDown()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        serverClosed.countDown()
+                    }
+                },
+            ),
+        )
+
+        val cancel =
+            controller.watch(
+                onRoom = { room ->
+                    received.add(room)
+                    validSnapshot.countDown()
+                },
+                onClosed = { closedCount.incrementAndGet() },
+            )
+
+        assertTrue("expected valid snapshot after malformed frames", validSnapshot.await(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        assertEquals(1, received.size)
+        assertEquals("recovered", received[0].phase)
+        assertEquals(0, closedCount.get())
+
+        cancel()
+        assertTrue(serverClosed.await(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        assertEquals(0, closedCount.get())
+    }
+
+    @Test
+    fun watchNotifiesOnServerCloseWithoutReconnecting() {
+        val received = CopyOnWriteArrayList<Room>()
+        val snapshot = CountDownLatch(1)
+        val closedLatch = CountDownLatch(1)
+        val closedCount = AtomicInteger(0)
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send(sandboxJson(phase = "ringing"))
+                        webSocket.close(1000, "bye")
+                    }
+                },
+            ),
+        )
+
+        controller.watch(
+            onRoom = { room ->
+                received.add(room)
+                snapshot.countDown()
+            },
+            onClosed = {
+                closedCount.incrementAndGet()
+                closedLatch.countDown()
+            },
+        )
+
+        assertTrue(snapshot.await(5, TimeUnit.SECONDS))
+        assertTrue(closedLatch.await(5, TimeUnit.SECONDS))
+        Thread.sleep(200)
+        assertEquals(1, received.size)
+        assertEquals("ringing", received[0].phase)
+        assertEquals(1, closedCount.get())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun watchDoesNotFollowRedirects() {
+        val closedLatch = CountDownLatch(1)
+        val closedCount = AtomicInteger(0)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", origin() + "/api/live"),
+        )
+
+        controller.watch(
+            onRoom = { fail("unexpected room on redirect") },
+            onClosed = {
+                closedCount.incrementAndGet()
+                closedLatch.countDown()
+            },
+        )
+
+        assertTrue(closedLatch.await(5, TimeUnit.SECONDS))
+        Thread.sleep(150)
+        assertEquals(1, closedCount.get())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun closeCancelsActiveWatchAndPreventsNewWatches() {
+        val opened = CountDownLatch(1)
+        val serverClosed = CountDownLatch(1)
+        val closedCount = AtomicInteger(0)
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        opened.countDown()
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        serverClosed.countDown()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        serverClosed.countDown()
+                    }
+                },
+            ),
+        )
+
+        controller.watch(
+            onRoom = {},
+            onClosed = { closedCount.incrementAndGet() },
+        )
+
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        controller.close()
+        assertTrue(serverClosed.await(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        assertEquals(0, closedCount.get())
+
+        val lateCancel = controller.watch(onRoom = {}, onClosed = { closedCount.incrementAndGet() })
+        lateCancel()
+        Thread.sleep(100)
+        assertEquals(0, closedCount.get())
+        assertEquals(1, server.requestCount)
     }
 
     private fun origin(): String = "http://127.0.0.1:${server.port}"

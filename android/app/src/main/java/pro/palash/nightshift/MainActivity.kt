@@ -3,6 +3,9 @@ package pro.palash.nightshift
 import android.Manifest.permission.RECORD_AUDIO
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.os.Bundle
+import android.os.Build
+import android.content.Intent
+import android.Manifest.permission.POST_NOTIFICATIONS
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,11 +33,17 @@ class MainActivity : ComponentActivity() {
         else if (requested != null && requested == room && visible && !offline && !busy)
             startRecording(requested)
     }
+    private val notifications = registerForActivityResult(RequestPermission()) { granted ->
+        if (granted) enableAlerts() else error = "Allow notifications to receive background alerts."
+    }
     private val visible get() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        client = Shift.api
+        Shift.activityClient = client
+        busy = client != null
         setContent {
             val current = room
             if (current == null) {
@@ -43,7 +52,8 @@ class MainActivity : ComponentActivity() {
             } else {
                 IncidentScreen(current, busy, offline, if (offline) "Connection lost. Reconnecting…" else error,
                     recording != null, { kind, value -> send(current, kind, value) },
-                    { mic(current) }, ::stopAudio, ::play, ::disconnect)
+                    { mic(current) }, ::stopAudio, ::play, ::disconnect,
+                    Shift.api != null, Shift.connected, ::toggleAlerts)
             }
         }
         lifecycleScope.launch {
@@ -57,6 +67,76 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Shift.visible = true
+        AlertNotifications(this).clear()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val api = client ?: return
+        val action = Shift.action
+        Shift.action = null
+        if (room != null && (action == null || busy)) return
+        if (Shift.api !== api) {
+            if (room == null) {
+                busy = false
+                disconnect()
+            }
+            return
+        }
+        busy = true
+        lifecycleScope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { api.state() }
+                update(fresh)
+                busy = false
+                if (action != null && visible && Shift.api === api) {
+                    val unlocked = getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+                    if (!unlocked) error = "Unlock to respond from Nightshift."
+                    else if (action.matches(fresh)) send(fresh, action.kind)
+                    else error = "That alert is no longer current."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                busy = false
+                if (room == null) disconnect()
+                error = "Could not verify the latest incident. Reconnect to continue."
+            }
+        }
+    }
+
+    private fun toggleAlerts() {
+        if (Shift.api != null) disableAlerts()
+        else if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(POST_NOTIFICATIONS) != PERMISSION_GRANTED)
+            notifications.launch(POST_NOTIFICATIONS)
+        else enableAlerts()
+    }
+
+    private fun enableAlerts() {
+        val api = client ?: return
+        if (!visible || Shift.api != null) return
+        if (!AlertNotifications(this).available()) {
+            error = "Enable both Nightshift notification channels in Android settings."
+            return
+        }
+        error = null
+        Shift.api = api
+        try {
+            startForegroundService(Intent(this, AlertService::class.java))
+        } catch (_: RuntimeException) {
+            Shift.end()
+            error = "Android could not start background alerts."
+        }
+    }
+
+    private fun disableAlerts() {
+        Shift.end()
+        stopService(Intent(this, AlertService::class.java))
+    }
+
     private fun connect(url: String, password: String) {
         if (busy) return
         val api = try {
@@ -66,6 +146,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         client = api
+        Shift.activityClient = api
         busy = true
         error = null
         lifecycleScope.launch {
@@ -191,12 +272,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        Shift.visible = false
         stopAudio()
         super.onStop()
     }
 
     private fun disconnect() {
         stopAudio()
+        if (Shift.api != null) disableAlerts()
+        Shift.activityClient = null
         client?.close()
         client = null
         room = null
@@ -205,7 +289,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        disconnect()
+        stopAudio()
+        if (Shift.activityClient === client) Shift.activityClient = null
+        if (Shift.api !== client) client?.close()
         super.onDestroy()
     }
 }

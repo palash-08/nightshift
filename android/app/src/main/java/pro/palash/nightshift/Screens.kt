@@ -146,7 +146,7 @@ fun ConnectScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            BrandRow(mode = "Foreground")
+            BrandRow(mode = "Android")
             Text("Nightshift", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
             Text(
                 "Connect this phone to a private controller. The operator password stays in memory for this session only.",
@@ -175,7 +175,7 @@ fun ConnectScreen(
                     onDone = { submit() },
                 )
                 Text(
-                    "HTTPS origin only. HTTP is accepted for localhost, 127.0.0.1 and 10.0.2.2. Keep the app in the foreground during a call.",
+                    "HTTPS origin only. HTTP is accepted for localhost, 127.0.0.1 and 10.0.2.2. Enable background alerts after connecting.",
                     color = Faint,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -208,6 +208,9 @@ fun IncidentScreen(
     discard: () -> Unit,
     replay: (String) -> Unit,
     disconnect: () -> Unit,
+    alerts: Boolean,
+    connected: Boolean,
+    toggleAlerts: () -> Unit,
 ) {
     NightshiftTheme {
         // A typed confirmation must never carry over to another proposal.
@@ -225,7 +228,7 @@ fun IncidentScreen(
             }
         }
         LaunchedEffect(room.transcript.lastOrNull()?.id, room.phase, pending?.id) {
-            if (pending != null || room.phase == "ringing") return@LaunchedEffect
+            if (pending != null || room.phase == "ringing" || room.transcript.isEmpty()) return@LaunchedEffect
             delay(16)
             val last = list.layoutInfo.totalItemsCount - 1
             if (last >= 0) list.animateScrollToItem(last)
@@ -271,6 +274,20 @@ fun IncidentScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item { PhaseHero(room, busy) }
+                item {
+                    OutlinedButton(
+                        onClick = toggleAlerts,
+                        enabled = !locked,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = Pill,
+                    ) {
+                        Text(when {
+                            !alerts -> "Enable background alerts"
+                            connected -> "Alerts connected · Stop"
+                            else -> "Connecting alerts… · Stop"
+                        }, color = if (alerts && connected) Mint else Ink)
+                    }
+                }
                 item { ServiceStrip(room.services) }
                 if (room.decision != null || room.audit.isNotEmpty() || room.policy != null) {
                     item(key = "safety") { SafetyPanel(room) }
@@ -536,7 +553,7 @@ private fun PhaseActions(room: Room, locked: Boolean, event: (String, String) ->
         ) { Text("Done", fontWeight = FontWeight.Bold) }
         "investigating" -> Note("Diagnosing the worker…")
         "verifying" -> Note("Waiting for three healthy samples")
-        "standby" -> if (room.monitor) Note("Live monitor is watching the worker. Keep this screen open.")
+        "standby" -> if (room.monitor) Note("Live monitor is watching the worker.")
         else -> Unit
     }
 }

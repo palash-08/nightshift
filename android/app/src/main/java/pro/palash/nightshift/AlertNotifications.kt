@@ -1,0 +1,163 @@
+package pro.palash.nightshift
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.provider.Settings
+
+class AlertNotifications(context: Context) {
+    private val context = context.applicationContext ?: context
+    private val manager = this.context.getSystemService(NotificationManager::class.java)
+
+    fun available(): Boolean {
+        val nm = manager ?: return false
+        ensureChannels()
+        if (!nm.areNotificationsEnabled()) return false
+        val ongoing = nm.getNotificationChannel(ONGOING_CHANNEL) ?: return false
+        val incoming = nm.getNotificationChannel(INCOMING_CHANNEL) ?: return false
+        return ongoing.importance != NotificationManager.IMPORTANCE_NONE &&
+            incoming.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun ongoing(connected: Boolean): Notification {
+        ensureChannels()
+        val stopIntent = Intent(context, AlertService::class.java).setAction(AlertService.STOP)
+        val stopPendingIntent = PendingIntent.getService(
+            context,
+            STOP_REQUEST_CODE,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(context, R.drawable.ic_alert),
+            "Stop alerts",
+            stopPendingIntent
+        ).build()
+
+        val builder = Notification.Builder(context, ONGOING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_alert)
+            .setContentTitle("Nightshift alerts")
+            .setContentText(
+                if (connected) "Connected for incoming alerts."
+                else "Reconnecting for incoming alerts."
+            )
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(mainIntent())
+            .addAction(stopAction)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
+    }
+
+    fun incoming(revision: String) {
+        val nm = manager ?: return
+        ensureChannels()
+        val notification = Notification.Builder(context, INCOMING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_alert)
+            .setContentTitle("Incoming incident")
+            .setContentText("Open Nightshift to respond.")
+            .setCategory(Notification.CATEGORY_EVENT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(mainIntent())
+            .addAction(action(revision, "Answer", "answer"))
+            .addAction(action(revision, "Decline", "hangup"))
+            .build()
+        nm.notify(INCOMING_ID, notification)
+    }
+
+    fun clear() {
+        manager?.cancel(INCOMING_ID)
+    }
+
+    private fun action(revision: String, title: String, kind: String): Notification.Action {
+        val intent = Intent(context, AlertActionActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("revision", revision)
+            .putExtra("kind", kind)
+            .setAction("pro.palash.nightshift.$kind.$revision")
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = Notification.Action.Builder(
+            Icon.createWithResource(context, R.drawable.ic_alert),
+            title,
+            pendingIntent
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAuthenticationRequired(true)
+        }
+        return builder.build()
+    }
+
+    private fun mainIntent(): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        )
+        return PendingIntent.getActivity(
+            context,
+            MAIN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun ensureChannels() {
+        val nm = manager ?: return
+        val ongoing = NotificationChannel(
+            ONGOING_CHANNEL,
+            "Alert monitor",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Keeps Nightshift incident alerts active."
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ?: Settings.System.DEFAULT_NOTIFICATION_URI
+        val soundAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val incoming = NotificationChannel(
+            INCOMING_CHANNEL,
+            "Incoming incidents",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alerts when an incident requires attention."
+            setSound(soundUri, soundAttrs)
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannels(listOf(ongoing, incoming))
+    }
+
+    private companion object {
+        const val ONGOING_CHANNEL = "nightshift_alerts_service"
+        const val INCOMING_CHANNEL = "nightshift_alerts_incoming"
+        const val INCOMING_ID = 1002
+        const val MAIN_REQUEST_CODE = 1
+        const val STOP_REQUEST_CODE = 2
+    }
+}
