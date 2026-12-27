@@ -1,0 +1,52 @@
+[Unit]
+Description=Nightshift Read-Only Monitoring Agent
+Documentation=https://github.com/palash-08/nightshift
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nightshift-agent
+Group=nightshift-agent
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/nightshift/agent.env
+Environment=PATH=/usr/bin:/bin
+ExecStart=/usr/local/bin/nightshift-agent -dynamic -host ${NIGHTSHIFT_HOST_ID} -controller ${NIGHTSHIFT_CONTROLLER} -interval 3s
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+TimeoutStopSec=10s
+
+# Hardening (read-only /proc + statfs + systemctl/journalctl only)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=no
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=128M
+TasksMax=64
+LimitNOFILE=1024
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -7,6 +7,8 @@ import re
 
 import httpx
 
+from .monitors import redact_secrets
+
 RISKS = ("safe", "confirm", "block")
 QUESTIONS = {
     "is_destructive": {
@@ -51,14 +53,27 @@ MONITOR_QUESTIONS = {
 class Sarvam:
     def __init__(self, key: str):
         self.headers = {"api-subscription-key": key}
+        self.client = None
+
+    def open(self):
+        if self.client is None:
+            self.client = httpx.AsyncClient(
+                base_url="https://api.sarvam.ai",
+                headers=self.headers,
+                timeout=httpx.Timeout(8, connect=4, pool=2),
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+
+    async def close(self):
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
 
     async def post(self, path, **kwargs):
-        async with httpx.AsyncClient(
-            base_url="https://api.sarvam.ai", headers=self.headers, timeout=8
-        ) as client:
-            response = await client.post(path, **kwargs)
-            response.raise_for_status()
-            return response.json()
+        self.open()
+        response = await self.client.post(path, **kwargs)
+        response.raise_for_status()
+        return response.json()
 
     async def diagnose(self, facts: str) -> str:
         data = await self.post(
@@ -72,7 +87,7 @@ class Sarvam:
                         "role": "system",
                         "content": "Speak as an on-call engineer. Summarize only the observed failure and cause for a phone call in one plain English sentence under 25 words. No markdown, logs or commands.",
                     },
-                    {"role": "user", "content": facts},
+                    {"role": "user", "content": redact_secrets(facts)},
                 ],
             },
         )
@@ -89,10 +104,11 @@ class Sarvam:
                 "state": json.dumps(
                     {
                         "incident": scenario,
-                        "operator_request": utterance,
+                        "operator_request": redact_secrets(utterance),
                         "proposed_action": action,
-                        "scope": scope
-                        or (
+                        "scope": redact_secrets(scope)
+                        if scope
+                        else (
                             "Only disposable demo cache entries, automatically regenerated. No user files, logs, or persistent data."
                             if action == "clear_demo_cache"
                             else "Single sandbox incident"
@@ -130,14 +146,15 @@ class Sarvam:
             files={"file": (f"clip.{ext}", audio, mime)},
             data=fields,
         )
-        return data["transcript"].strip()
+        return redact_secrets(data["transcript"]).strip()
 
-    async def speak(self, text: str):
+    async def speak(self, text: str, lang: str = "en-IN"):
+        # English and Latin-script Hinglish share the same English (India) voice.
         data = await self.post(
             "/text-to-speech",
             json={
                 "model": "bulbul:v4-flash",
-                "text": text,
+                "text": redact_secrets(text),
                 "target_language_code": "en-IN",
                 "speaker": "simran_en_customer",
                 "output_audio_codec": "wav",

@@ -1,6 +1,7 @@
 """Shared browser call lifecycle and sandbox actions."""
 
 import asyncio
+import logging
 import time
 from typing import Literal
 from uuid import uuid4
@@ -9,8 +10,11 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from .monitors import redact_secrets
 from .prism_gate import APPROVE, DENY, REPAIRS, classify, normalize
 from .sandbox import Sandbox
+
+logger = logging.getLogger(__name__)
 
 API_ERRORS = (
     httpx.HTTPError,
@@ -20,7 +24,14 @@ API_ERRORS = (
     IndexError,
     AttributeError,
     asyncio.TimeoutError,
+    RuntimeError,
+    OSError,
+    OverflowError,
 )
+
+
+def report_failure(operation):
+    logger.warning('{"event":"provider_failure","operation":"%s"}', operation)
 
 
 class Event(BaseModel):
@@ -37,9 +48,13 @@ class Room:
         self.provider = provider
         self.lock = asyncio.Lock()
         self.listeners = set()
+        self.snapshot_seq = 1
+        self.server_epoch = uuid4().hex[:16]
+        self.incident = None
         self.reset()
 
     def reset(self):
+        self.incident = None
         self.sandbox = Sandbox()
         self.phase = "standby"
         self.revision = uuid4().hex
@@ -52,9 +67,12 @@ class Room:
     def snapshot(self):
         return {
             "revision": self.revision,
+            "snapshot_seq": self.snapshot_seq,
+            "server_epoch": self.server_epoch,
+            "incident_id": self.incident,
             "phase": self.phase,
             "scenario": self.sandbox.scenario,
-            "services": self.sandbox.services(),
+            "services": [dict(s, host_id="default") for s in self.sandbox.services()],
             "pending": self.pending,
             "decision": self.decision,
             "transcript": self.transcript,
@@ -66,18 +84,24 @@ class Room:
 
     def log(self, message, tier="info"):
         self.audit = [
-            {"message": message, "tier": tier, "at": int(time.time() * 1000)},
+            {
+                "message": redact_secrets(message),
+                "tier": tier,
+                "at": int(time.time() * 1000),
+            },
             *self.audit[:39],
         ]
 
     def line(self, text, speaker="Nightshift"):
         self.transcript = [
             *self.transcript[-23:],
-            {"id": uuid4().hex, "speaker": speaker, "text": text},
+            {"id": uuid4().hex, "speaker": speaker, "text": redact_secrets(text)},
         ]
 
-    def publish(self):
-        self.revision = uuid4().hex
+    def publish(self, *, meaningful=True):
+        self.snapshot_seq += 1
+        if meaningful:
+            self.revision = uuid4().hex
         for listener in self.listeners:
             listener.set()
 
@@ -88,28 +112,41 @@ class Room:
             self.line("Approval expired. Nothing changed.")
             self.publish()
 
-    async def trigger(self, scenario):
+    def check_revision(self, revision):
+        if revision is not None and revision != self.revision:
+            raise HTTPException(409, "Incident changed. Check the latest state.")
+
+    async def trigger(self, event):
+        scenario = event.value
         if (
             scenario == "worker_down"
             or scenario not in REPAIRS
             or self.sandbox.scenario
         ):
             raise HTTPException(409, "Choose a valid incident while healthy.")
-        self.reset()
-        self.sandbox.trigger(scenario)
-        self.log(f"Alert · {scenario.replace('_', ' ').upper()}", "block")
-        self.brief = self.sandbox.brief()
-        self.triage = "Sandbox"
+        sandbox = Sandbox()
+        sandbox.trigger(scenario)
+        brief, triage = sandbox.brief(), "Sandbox"
         if self.provider:
             try:
-                self.brief = await asyncio.wait_for(
-                    self.provider.diagnose(self.sandbox.inspect()), 2
+                brief = await asyncio.wait_for(
+                    self.provider.diagnose(redact_secrets(sandbox.inspect())), 2
                 )
-                self.triage = "Sarvam 105B"
+                triage = "Sarvam 105B"
             except API_ERRORS:
-                self.triage = "Sandbox fallback"
-        self.log(f"{self.triage} · diagnosis ready")
-        self.phase = "ringing"
+                report_failure("diagnose")
+                triage = "Sandbox fallback"
+        async with self.lock:
+            self.check_revision(event.revision)
+            self.reset()
+            self.incident = uuid4().hex
+            self.sandbox = sandbox
+            self.brief, self.triage = redact_secrets(brief), triage
+            self.log(f"Alert · {scenario.replace('_', ' ').upper()}", "block")
+            self.log(f"{triage} · diagnosis ready")
+            self.phase = "ringing"
+            self.publish()
+            return self.snapshot()
 
     def resolve(self, approve):
         pending = self.pending
@@ -119,26 +156,26 @@ class Room:
             self.log(f"{pending['label']} · approved", "confirm")
             self.log("Health check passed", "safe")
             self.phase = "recovered"
+            self.incident = None
         else:
             self.log("Request denied", "block")
             self.line("Cancelled. The incident is still open.")
 
     async def say(self, event):
         text = event.value.strip()
-        phrase = normalize(text)
-        if not phrase:
-            raise HTTPException(422, "Empty input.")
-        if self.pending and phrase in APPROVE | DENY:
-            if event.approval != self.pending["id"]:
-                raise HTTPException(409, "Approval changed.")
-            self.line(text, "You")
-            self.resolve(phrase in APPROVE)
-            return
+        verdict = await classify(self.sandbox.scenario, text, self.provider)
+        async with self.lock:
+            self.expire()
+            self.check_revision(event.revision)
+            self._record_decision(text, verdict)
+            self.publish()
+            return self.snapshot()
+
+    def _record_decision(self, text, verdict):
         if self.pending:
             self.log("Previous approval cancelled")
             self.pending = None
         self.line(text, "You")
-        verdict = await classify(self.sandbox.scenario, text, self.provider)
         self.decision = vars(verdict)
         self.log(f"{verdict.source} · {text}", verdict.tier)
         if verdict.tier == "safe":
@@ -162,32 +199,50 @@ class Room:
     async def apply(self, event):
         async with self.lock:
             self.expire()
-            if event.revision != self.revision:
-                raise HTTPException(409, "Incident changed. Check the latest state.")
-            if event.kind == "trigger":
-                await self.trigger(event.value)
-            elif event.kind == "reset":
-                self.reset()
-            elif event.kind == "answer" and self.phase == "ringing":
-                self.phase = "active"
-                self.line(self.brief)
-                self.log("Call answered")
-            elif event.kind == "hangup" and self.phase in ("active", "ringing"):
-                self.phase = "paused"
-                self.pending = None
-                self.log("Call ended · incident open")
-            elif event.kind == "resume" and self.phase == "paused":
-                self.phase = "ringing"
-            elif event.kind == "say" and self.phase == "active":
-                await self.say(event)
-            elif (
-                event.kind in ("approve", "deny")
-                and self.pending
-                and self.pending["id"] == event.approval
-            ):
-                self.line(event.kind.capitalize(), "You")
-                self.resolve(event.kind == "approve")
-            else:
-                raise HTTPException(409, "Action unavailable.")
-            self.publish()
-            return self.snapshot()
+            self.check_revision(event.revision)
+            if event.kind == "say":
+                phrase = normalize(event.value)
+                if not phrase:
+                    raise HTTPException(422, "Empty input.")
+                if self.pending and phrase in APPROVE | DENY:
+                    if event.approval != self.pending["id"]:
+                        raise HTTPException(409, "Approval changed.")
+                    return self._apply_event(
+                        event.model_copy(
+                            update={"kind": "approve" if phrase in APPROVE else "deny"}
+                        )
+                    )
+                if self.phase != "active":
+                    raise HTTPException(409, "Action unavailable.")
+            elif event.kind != "trigger":
+                return self._apply_event(event)
+        # Provider work runs without the room lock. Both paths check the
+        # original revision again before applying their result.
+        if event.kind == "trigger":
+            return await self.trigger(event)
+        return await self.say(event)
+
+    def _apply_event(self, event):
+        if event.kind == "reset":
+            self.reset()
+        elif event.kind == "answer" and self.phase == "ringing":
+            self.phase = "active"
+            self.line(self.brief)
+            self.log("Call answered")
+        elif event.kind == "hangup" and self.phase in ("active", "ringing"):
+            self.phase = "paused"
+            self.pending = None
+            self.log("Call ended · incident open")
+        elif event.kind == "resume" and self.phase == "paused":
+            self.phase = "ringing"
+        elif (
+            event.kind in ("approve", "deny")
+            and self.pending
+            and self.pending["id"] == event.approval
+        ):
+            self.line(event.value.strip() or event.kind.capitalize(), "You")
+            self.resolve(event.kind == "approve")
+        else:
+            raise HTTPException(409, "Action unavailable.")
+        self.publish()
+        return self.snapshot()

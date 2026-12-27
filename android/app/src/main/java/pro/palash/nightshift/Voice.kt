@@ -1,16 +1,14 @@
 package pro.palash.nightshift
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.MediaRecorder
-import android.media.Ringtone
-import android.media.RingtoneManager
+import android.media.*
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.*
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal const val CLIP_SECONDS = 20
 
@@ -18,22 +16,54 @@ class Voice(context: Context) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val cache = app.cacheDir
-
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    private var focus: AudioFocusRequest? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var limitTask: Runnable? = null
-
     private var player: MediaPlayer? = null
     private var playFile: File? = null
-    private var playError: (() -> Unit)? = null
-
+    private var onStopped: (() -> Unit)? = null
     private var ringtone: Ringtone? = null
 
-    fun start(onLimit: () -> Unit) {
+    init { cleanCache() }
+
+    // A previous Activity can still be cleaning up when its replacement starts.
+    private fun cleanCache() {
+        val dir = cache
+        io.launch {
+            dir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("voice-") && file.extension in setOf("m4a", "wav") &&
+                    file !in activeFiles && file.isFile) file.delete()
+            }
+        }
+    }
+
+    private fun temp(extension: String) = File(cache, "voice-${UUID.randomUUID()}.$extension")
+        .also { activeFiles.add(it) }
+
+    private fun discard(file: File) {
+        io.launch {
+            activeFiles.remove(file)
+            file.delete()
+        }
+    }
+
+    fun start(onLimit: () -> Unit, onError: () -> Unit) {
         cancel()
-        val file = File(cache, "voice-rec-${UUID.randomUUID()}.m4a")
         val rec = newRecorder()
+        val file = temp("m4a")
         try {
+            rec.setOnErrorListener { failed, _, _ ->
+                if (failed === recorder) {
+                    cancel()
+                    onError()
+                }
+            }
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -44,67 +74,80 @@ class Voice(context: Context) {
             rec.prepare()
             rec.start()
         } catch (e: Exception) {
-            rec.release()
-            file.delete()
+            runCatching { rec.release() }
+            discard(file)
             throw e
         }
         recorder = rec
         recordFile = file
-        val task = Runnable { onLimit() }
-        limitTask = task
-        main.postDelayed(task, CLIP_SECONDS * 1000L)
+        limitTask = Runnable { onLimit() }.also { main.postDelayed(it, CLIP_SECONDS * 1000L) }
     }
 
-    fun finish(): ByteArray {
-        val file = checkNotNull(recordFile) { "not recording" }
+    suspend fun finish(): ByteArray {
+        val file = checkNotNull(recordFile)
+        recordFile = null
         return try {
-            if (stopRecorder()) file.readBytes() else ByteArray(0)
+            if (stopRecorder()) withContext(Dispatchers.IO) { file.readBytes() } else ByteArray(0)
         } finally {
-            file.delete()
-            recordFile = null
+            discard(file)
         }
     }
 
     fun cancel() {
         stopRecorder()
-        recordFile?.delete()
+        recordFile?.let(::discard)
         recordFile = null
     }
 
-    fun play(wav: ByteArray, onError: () -> Unit) {
+    suspend fun play(wav: ByteArray, onStart: () -> Unit, onStop: () -> Unit, onError: () -> Unit) {
         stopPlayback()
-        val file = File(cache, "voice-play-${UUID.randomUUID()}.wav")
-        file.writeBytes(wav)
-        playFile = file
-        playError = onError
-        val mp = MediaPlayer()
-        player = mp
-        mp.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-        )
-        mp.setOnPreparedListener { prepared ->
-            if (player === prepared) prepared.start()
-        }
-        mp.setOnCompletionListener { done ->
-            if (player === done) stopPlayback()
-        }
-        mp.setOnErrorListener { failed, _, _ ->
-            if (player === failed) {
-                val err = playError
-                stopPlayback()
-                if (err != null) main.post(err)
-            }
-            true
-        }
+        val file = temp("wav")
+        var handedOff = false
         try {
-            mp.setDataSource(file.absolutePath)
-            mp.prepareAsync()
-        } catch (e: Exception) {
-            stopPlayback()
-            throw e
+            withContext(Dispatchers.IO) { file.writeBytes(wav) }
+            val mp = MediaPlayer()
+            player = mp
+            playFile = file
+            onStopped = onStop
+            fun failed() {
+                if (player !== mp) return
+                stopPlayback()
+                onError()
+            }
+            try {
+                mp.setAudioAttributes(attributes)
+                mp.setOnPreparedListener {
+                    if (player !== mp) return@setOnPreparedListener
+                    try {
+                        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            .setAudioAttributes(attributes)
+                            .setOnAudioFocusChangeListener({ change ->
+                                if (player === mp && change < 0) stopPlayback()
+                            }, main)
+                            .build()
+                        if (audio?.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                            failed()
+                            return@setOnPreparedListener
+                        }
+                        focus = request
+                        mp.start()
+                        onStart()
+                    } catch (_: RuntimeException) {
+                        failed()
+                    }
+                }
+                mp.setOnCompletionListener { if (player === mp) stopPlayback() }
+                mp.setOnErrorListener { _, _, _ -> failed(); true }
+                // Keep the file alive until stopPlayback() runs after async preparation/playback.
+                mp.setDataSource(file.absolutePath)
+                mp.prepareAsync()
+                handedOff = true
+            } catch (e: Exception) {
+                stopPlayback()
+                throw e
+            }
+        } finally {
+            if (!handedOff) discard(file)
         }
     }
 
@@ -114,26 +157,30 @@ class Voice(context: Context) {
         val tone = RingtoneManager.getRingtone(app, uri) ?: return
         if (Build.VERSION.SDK_INT >= 28) {
             tone.isLooping = true
-            tone.audioAttributes =
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
+            tone.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
         }
         tone.play()
         ringtone = tone
     }
 
+    fun stopRingtone() {
+        runCatching { ringtone?.stop() }
+        ringtone = null
+    }
+
     fun silence() {
         stopPlayback()
-        ringtone?.stop()
-        ringtone = null
+        stopRingtone()
     }
 
     fun close() {
         cancel()
         silence()
         main.removeCallbacksAndMessages(null)
+        cleanCache()
     }
 
     private fun stopRecorder(): Boolean {
@@ -147,31 +194,30 @@ class Voice(context: Context) {
         } catch (_: RuntimeException) {
             false
         } finally {
-            rec.release()
+            runCatching { rec.release() }
         }
     }
 
-    private fun stopPlayback() {
-        playError = null
+    fun stopPlayback() {
         val mp = player
         player = null
-        if (mp != null) {
-            try {
-                mp.stop()
-            } catch (_: IllegalStateException) {
-            }
-            mp.reset()
-            mp.release()
-        }
-        playFile?.delete()
+        val file = playFile
         playFile = null
+        runCatching { mp?.release() }
+        file?.let(::discard)
+        focus?.let { runCatching { audio?.abandonAudioFocusRequest(it) } }
+        focus = null
+        val stopped = onStopped
+        onStopped = null
+        stopped?.invoke()
     }
 
     private fun newRecorder(): MediaRecorder =
-        if (Build.VERSION.SDK_INT >= 31) {
-            MediaRecorder(app)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
+        if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app)
+        else @Suppress("DEPRECATION") MediaRecorder()
+
+    private companion object {
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val activeFiles = ConcurrentHashMap.newKeySet<File>()
+    }
 }

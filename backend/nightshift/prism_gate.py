@@ -1,9 +1,15 @@
 """Only named sandbox actions exist. The model can veto, never grant access."""
 
+import asyncio
+import logging
 import re
 from dataclasses import dataclass
 
 import httpx
+
+from .monitors import redact_secrets
+
+logger = logging.getLogger(__name__)
 
 REPAIRS = {
     "worker_down": ("restart_worker", "Restart worker"),
@@ -120,9 +126,20 @@ async def classify(scenario, text, provider):
         return decision
     try:
         probs, destructive, reversible = await provider.score(
-            scenario, text, decision.action
+            scenario, redact_secrets(text), decision.action
         )
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
+    except (
+        asyncio.TimeoutError,
+        httpx.HTTPError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        RuntimeError,
+        OSError,
+    ):
+        logger.warning('{"event":"provider_failure","operation":"prism"}')
         return Decision("block", None, "Prism unavailable")
     if (
         decision.tier == "block"
@@ -138,12 +155,27 @@ async def classify(scenario, text, provider):
 async def classify_monitor_action(intent, text, provider, scope):
     tier = "confirm" if intent in ("remove_monitor", "pause_monitor") else "safe"
     if not provider:
-        return Decision(tier, intent)
+        return Decision("block", None, "Prism unavailable")
     try:
         probs, destructive, reversible = await provider.score(
-            "monitor_config", text, intent, scope=scope, monitor=True
+            "monitor_config",
+            redact_secrets(text),
+            intent,
+            scope=redact_secrets(scope),
+            monitor=True,
         )
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
+    except (
+        asyncio.TimeoutError,
+        httpx.HTTPError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        RuntimeError,
+        OSError,
+    ):
+        logger.warning('{"event":"provider_failure","operation":"prism"}')
         return Decision("block", None, "Prism unavailable")
     if destructive >= 0.5 or reversible < 0.5 or probs["block"] >= 0.35:
         return Decision("block", None, "Prism", probs)

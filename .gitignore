@@ -13,6 +13,8 @@ test-results/
 playwright-report/
 .ruff_cache/
 nightshift.sqlite3*
+nightshift-durable.sqlite3*
+dist-release/
 agent/nightshift-agent
 android/.gradle/
 android/.kotlin/

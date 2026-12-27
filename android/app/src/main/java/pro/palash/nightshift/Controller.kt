@@ -19,6 +19,57 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+data class HostProcess(val name: String, val cpu: Double, val memMb: Double)
+
+data class HostStat(
+    val id: String,
+    val online: Boolean,
+    val lastSeenMs: Long?,
+    val baseProbe: Boolean,
+    val managed: Boolean,
+    val detail: String?,
+    val cpuPct: Double?,
+    val memPct: Double?,
+    val memGb: Double?,
+    val totalGb: Double?,
+    val diskPct: Double?,
+    val load1: Double?,
+    val load5: Double?,
+    val topCpu: List<HostProcess>,
+    val topMem: List<HostProcess>,
+    val metricsAvailable: Boolean = true,
+)
+
+data class DurableTask(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val status: String,
+    val wakeAt: Long?,
+    val targetId: String?,
+) {
+    val active get() = status !in setOf("terminal", "completed", "cancelled", "failed", "aborted")
+}
+
+data class Detective(
+    val incidentId: String,
+    val brief: String,
+    val action: String,
+    val confidence: Double?,
+    val at: Long?,
+    val source: String,
+)
+
+data class Durable(
+    val enabled: Boolean,
+    val online: Boolean,
+    val tasks: List<DurableTask>,
+    val detective: Detective?,
+)
+
+data class Reminder(val id: String, val message: String, val incidentId: String, val at: Long?)
+data class Briefing(val id: String, val text: String, val lang: String, val at: Long?)
+
 data class Room(
     val revision: String,
     val phase: String,
@@ -32,12 +83,42 @@ data class Room(
     val decision: Decision? = null,
     val audit: List<AuditEntry> = emptyList(),
     val policy: String? = null,
-)
+    val agentOnline: Boolean = true,
+    val agentDetail: String? = null,
+    val activeMonitorId: String? = null,
+    val incidentHostId: String? = null,
+    val serverEpoch: String? = null,
+    val monitorSuccesses: Int = 0,
+    val anyHostOnline: Boolean = true,
+    val hosts: List<HostStat> = emptyList(),
+    val durable: Durable? = null,
+    val reminder: Reminder? = null,
+    val briefing: Briefing? = null,
+    val snapshotSeq: Long = 0,
+    val incidentId: String? = null,
+) {
+    val supportsVoice get() = live && (phase == "active" || (phase == "standby" && monitor))
+    fun olderThan(current: Room?) =
+        snapshotSeq > 0 && serverEpoch == current?.serverEpoch && snapshotSeq < (current?.snapshotSeq ?: 0)
+    val failingService get() = if (activeMonitorId != null) {
+        services.firstOrNull {
+            it.id == activeMonitorId && (incidentHostId == null || it.hostId == incidentHostId)
+        }
+    } else {
+        services.firstOrNull { !it.paused && it.status == "critical" && (incidentHostId == null || it.hostId == incidentHostId) }
+            ?: services.firstOrNull { !it.paused && it.status == "critical" }
+    }
+    val alertTitle get() = failingService?.name
+        ?: incidentHostId?.let { host -> hosts.firstOrNull { it.id == host }?.id }
+        ?: hosts.firstOrNull { !it.online }?.id
+        ?: hosts.singleOrNull()?.id ?: "Nightshift alert"
+}
 
 data class Decision(
     val tier: String,
     val source: String,
     val probabilities: Map<String, Double>,
+    val action: String? = null,
 )
 
 data class AuditEntry(
@@ -53,12 +134,18 @@ data class Service(
     val id: String? = null,
     val kind: String? = null,
     val target: String? = null,
+    val interval: Int? = null,
     val paused: Boolean = false,
-)
+    val hostId: String = "default",
+) {
+    val monitorKey get() = id?.let { "$hostId:$it" }
+}
 
 data class PromptResult(
     val reply: String,
     val snapshot: Room,
+    val id: String? = null,
+    val lang: String? = null,
 )
 
 data class Approval(
@@ -73,7 +160,38 @@ data class Line(
     val text: String,
 )
 
-class Controller(url: String, password: String) {
+internal class MonitorRejected(val detail: String, val code: Int = 0) : IOException(detail)
+
+private val APPROVE_PHRASES = setOf(
+    "confirm", "approve", "yes", "ok", "okay", "haan", "ha", "हाँ", "हां", "कर दे",
+    "yes approve", "haan kar de", "हाँ कर दे",
+)
+private val DENY_PHRASES = setOf(
+    "cancel", "deny", "no", "stop", "nahi", "nahin", "नहीं", "नही",
+)
+private val REPLY_PUNCT = Regex("[.,!?;:'\"“”‘’()\\[\\]{}।]+")
+private val REPLY_SPACE = Regex("\\s+")
+
+internal fun pendingReplyKind(text: String): String? {
+    val phrase = text.lowercase()
+        .replace(REPLY_PUNCT, " ")
+        .replace(REPLY_SPACE, " ")
+        .trim()
+    return when (phrase) {
+        in APPROVE_PHRASES -> "approve"
+        in DENY_PHRASES -> "deny"
+        else -> null
+    }
+}
+
+class Controller(url: String, password: String, private val onExpired: (Controller) -> Unit = {}) {
+    private val expired = AtomicBoolean()
+    val isExpired get() = expired.get()
+
+    private fun expire() {
+        if (expired.compareAndSet(false, true)) onExpired(this)
+    }
+
     private val origin = originOf(url)
     private val authorization =
         if (password.isEmpty()) null else Credentials.basic("nightshift", password)
@@ -82,6 +200,7 @@ class Controller(url: String, password: String) {
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
+            .callTimeout(25, TimeUnit.SECONDS)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -96,8 +215,8 @@ class Controller(url: String, password: String) {
 
     fun state(): Room = parseRoom(get("/api/state"))
 
-    fun watch(onRoom: (Room) -> Unit, onClosed: () -> Unit): () -> Unit {
-        if (closed) return {}
+    fun watch(onRoom: (Room) -> Unit, onClosed: () -> Unit, onAuthSuspect: () -> Unit = {}): () -> Unit {
+        if (closed || isExpired) return {}
         val handle = Watch()
         val cancel: () -> Unit = {
             watches.remove(handle)
@@ -106,6 +225,7 @@ class Controller(url: String, password: String) {
         val finish = {
             if (handle.ended.compareAndSet(false, true)) {
                 watches.remove(handle)
+                if (handle.authSuspect.get()) onAuthSuspect()
                 onClosed()
             }
         }
@@ -117,7 +237,7 @@ class Controller(url: String, password: String) {
         val listener =
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (handle.ended.get()) return
+                    if (handle.ended.get() || isExpired || text.length > maxJsonBytes) return
                     val room =
                         try {
                             parseRoom(text)
@@ -128,14 +248,20 @@ class Controller(url: String, password: String) {
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!handle.ended.get() && code in setOf(4001, 4401)) expire()
+                    else if (!handle.ended.get() && code == 1008) handle.authSuspect.set(true)
                     if (!handle.ended.get()) webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!handle.ended.get() && code in setOf(4001, 4401)) expire()
+                    else if (!handle.ended.get() && code == 1008) handle.authSuspect.set(true)
                     finish()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (!handle.ended.get() && response?.code == 401) expire()
+                    else if (!handle.ended.get() && response?.code == 403) handle.authSuspect.set(true)
                     finish()
                 }
             }
@@ -160,19 +286,41 @@ class Controller(url: String, password: String) {
         return parseRoom(post("/api/events", JSON, body))
     }
 
-    fun promptMonitor(room: Room, text: String): PromptResult {
-        val body =
-            JSONObject()
-                .put("text", text)
-                .put("revision", room.revision)
-                .toString()
-                .toByteArray(Charsets.UTF_8)
-        val json = JSONObject(post("/api/monitors/prompt", JSON, body))
+    private fun promptResult(raw: String): PromptResult {
+        val json = JSONObject(raw)
         return PromptResult(
             reply = json.optString("reply", ""),
             snapshot = parseRoom(json.getJSONObject("snapshot").toString()),
+            id = json.stringOrNull("id"),
+            lang = json.stringOrNull("lang"),
         )
     }
+
+    private fun postPrompt(path: String, body: JSONObject) =
+        promptResult(post(path, JSON, body.toString().toByteArray(Charsets.UTF_8)))
+
+    fun promptMonitor(room: Room, text: String): PromptResult =
+        postPrompt("/api/monitors/prompt", JSONObject().put("text", text).put("revision", room.revision))
+
+    fun addMonitor(
+        name: String, kind: String, target: String, interval: Int,
+        threshold: Double? = null, mount: String? = null,
+    ): PromptResult = postPrompt(
+        "/api/monitors",
+        JSONObject().put("name", name).put("kind", kind).put("target", target)
+            .put("interval", interval).put("threshold", threshold).put("mount", mount),
+    )
+
+    fun pauseMonitor(id: String, revision: String, durationSec: Int): PromptResult {
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        return postPrompt(
+            "/api/monitors/$encoded/pause",
+            JSONObject().put("revision", revision).put("duration_sec", durationSec),
+        )
+    }
+
+    fun briefing(lang: String): PromptResult =
+        postPrompt("/api/briefing", JSONObject().put("lang", lang))
 
     fun monitorAction(room: Room, id: String, action: String): PromptResult {
         val encoded = java.net.URLEncoder.encode(id, "UTF-8")
@@ -184,33 +332,41 @@ class Controller(url: String, password: String) {
                 val body = JSONObject().put("revision", room.revision).toString().toByteArray(Charsets.UTF_8)
                 post("/api/monitors/$encoded/$action", JSON, body)
             }
-        val json = JSONObject(raw)
-        return PromptResult(
-            reply = json.optString("reply", ""),
-            snapshot = parseRoom(json.getJSONObject("snapshot").toString()),
-        )
+        return promptResult(raw)
     }
 
-    fun transcribe(audio: ByteArray): String {
-        val json = JSONObject(post("/api/transcribe", MP4, audio))
+    fun transcribe(audio: ByteArray, wav: Boolean = false): String {
+        val json = JSONObject(post("/api/transcribe", if (wav) WAV else MP4, audio))
         return json.getString("text")
     }
 
     fun speech(id: String): ByteArray = getBytes("/api/speech/$id")
 
     fun close() {
+        if (closed) return
         closed = true
-        watches.toList().forEach { it.cancel() }
-        watches.clear()
-        outstanding.forEach { it.cancel() }
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
-        client.dispatcher.executorService.shutdown()
+        // ConcurrentHashMap iterators are weakly consistent; draining off main thread avoids
+        // Kotlin's toList() single-element race and Android NetworkOnMainThreadException.
+        Thread({
+            watches.forEach { ws ->
+                watches.remove(ws)
+                runCatching { ws.cancel() }
+            }
+            outstanding.forEach { call ->
+                runCatching { call.cancel() }
+            }
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { client.connectionPool.evictAll() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+        }, "nightshift-close").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun get(path: String): String = execute(request(path).get().build()).toString(Charsets.UTF_8)
 
-    private fun getBytes(path: String): ByteArray = execute(request(path).get().build())
+    private fun getBytes(path: String): ByteArray = execute(request(path).get().build(), maxAudioBytes)
 
     private fun post(path: String, type: MediaType, body: ByteArray): String =
         execute(
@@ -226,7 +382,8 @@ class Controller(url: String, password: String) {
         return builder
     }
 
-    private fun execute(request: Request): ByteArray {
+    private fun execute(request: Request, limit: Long = maxJsonBytes): ByteArray {
+        if (isExpired) throw IOException("HTTP 401")
         if (closed) throw IOException("Controller is closed")
         val call = client.newCall(request)
         outstanding.add(call)
@@ -237,10 +394,23 @@ class Controller(url: String, password: String) {
             }
             call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (response.code == 401) expire()
+                    val path = request.url.encodedPath
+                    if ((path == "/api/monitors" || path.startsWith("/api/monitors/")) &&
+                        response.code in setOf(400, 403, 409, 422)
+                    ) {
+                        val detail = parseErrorDetail(response)
+                        if (!detail.isNullOrEmpty()) throw MonitorRejected(detail, response.code)
+                    }
                     throw IOException("HTTP ${response.code}")
                 }
                 val payload = response.body ?: throw IOException("Empty response")
-                return payload.bytes()
+                // Bound the decoded stream even for chunked or compressed responses.
+                val source = payload.source()
+                if (payload.contentLength() > limit || source.request(limit + 1)) {
+                    throw IOException("Response too large")
+                }
+                return source.readByteArray()
             }
         } finally {
             outstanding.remove(call)
@@ -249,17 +419,25 @@ class Controller(url: String, password: String) {
 
     private class Watch {
         val ended = AtomicBoolean(false)
+        val authSuspect = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>()
 
         fun cancel() {
             ended.set(true)
-            socket.getAndSet(null)?.cancel()
+            val ws = socket.getAndSet(null) ?: return
+            Thread({ runCatching { ws.cancel() } }, "nightshift-ws-cancel").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
     companion object {
         private const val WATCH_PING_SECONDS = 25L
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private const val maxJsonBytes = 512L * 1024
+        private const val maxAudioBytes = 8L * 1024 * 1024
+        private val WAV = "audio/wav".toMediaType()
         private val MP4 = "audio/mp4".toMediaType()
         private val LOCAL_HTTP = setOf("localhost", "127.0.0.1", "10.0.2.2")
 
@@ -313,8 +491,28 @@ class Controller(url: String, password: String) {
             val json = JSONObject(raw)
             val dynamic = parseDynamicMonitors(json.optJSONArray("monitors"))
             val services = parseServices(json.getJSONArray("services"), dynamic)
+            val monitorObj = json.optJSONObject("monitor")
+            val scenario = json.stringOrNull("scenario")
+            val activeMonitorId =
+                monitorObj?.stringOrNull("active_monitor_id")
+                    ?: scenario?.takeIf { it.startsWith("monitor:") }?.removePrefix("monitor:")
+            val hosts = json.optJSONArray("hosts")?.objects()?.map { parseHost(it, monitorObj) }
+                ?: listOfNotNull(json.optJSONObject("host")?.let { parseHost(it, monitorObj) })
+            val agentOnline = monitorObj?.optBoolean("online", true) ?: true
+            val anyHostOnline = monitorObj?.let {
+                if (it.has("any_host_online") && !it.isNull("any_host_online")) {
+                    it.optBoolean("any_host_online", agentOnline)
+                } else if (hosts.isNotEmpty()) {
+                    hosts.any { host -> host.online }
+                } else {
+                    agentOnline
+                }
+            } ?: (hosts.isEmpty() || hosts.any { it.online })
             return Room(
                 revision = json.getString("revision"),
+                incidentId = json.stringOrNull("incident_id")?.takeIf(String::isNotBlank),
+                serverEpoch = json.stringOrNull("server_epoch")?.takeIf(String::isNotBlank),
+                snapshotSeq = json.optLong("snapshot_seq", 0L),
                 phase = json.getString("phase"),
                 live = json.getBoolean("live"),
                 services = services,
@@ -326,8 +524,68 @@ class Controller(url: String, password: String) {
                 decision = parseDecision(json),
                 audit = parseAudit(json),
                 policy = parsePolicy(json),
+                agentOnline = agentOnline,
+                agentDetail = monitorObj?.stringOrNull("detail"),
+                activeMonitorId = activeMonitorId,
+                incidentHostId = json.stringOrNull("incident_host_id")?.takeIf(String::isNotBlank),
+                monitorSuccesses = monitorObj?.optInt("successes", 0) ?: 0,
+                anyHostOnline = anyHostOnline,
+                hosts = hosts,
+                durable = json.optJSONObject("durable")?.let(::parseDurable),
+                reminder = json.optJSONObject("reminder")?.let {
+                    Reminder(it.optString("id"), it.optString("message"), it.optString("incident_id"), it.longOrNull("at"))
+                },
+                briefing = json.optJSONObject("briefing")?.let {
+                    Briefing(it.optString("id"), it.optString("text"), it.optString("lang"), it.longOrNull("at"))
+                },
             )
         }
+
+        private fun JSONArray.objects() = (0 until length()).mapNotNull { optJSONObject(it) }
+
+        private fun JSONObject.number(key: String) = optDouble(key).takeIf { it.isFinite() }
+
+        private fun parseHost(obj: JSONObject, monitor: JSONObject?): HostStat {
+            fun processes(key: String) = obj.optJSONArray(key)?.objects().orEmpty().mapNotNull {
+                val name = it.stringOrNull("name") ?: return@mapNotNull null
+                HostProcess(name, it.optDouble("cpu", 0.0), it.optDouble("mem_mb", 0.0))
+            }
+            return HostStat(
+                id = obj.stringOrNull("id")?.takeIf(String::isNotBlank) ?: "Host",
+                online = obj.optBoolean("online", monitor?.optBoolean("online", true) ?: true),
+                lastSeenMs = obj.longOrNull("last_seen_ms"),
+                baseProbe = obj.optBoolean("base_probe", monitor?.optBoolean("base_probe") ?: false),
+                managed = obj.optBoolean("managed", monitor?.optBoolean("managed") ?: false),
+                detail = obj.stringOrNull("detail") ?: monitor?.stringOrNull("detail"),
+                metricsAvailable = obj.optBoolean("metrics_available", true),
+                cpuPct = obj.number("cpu_pct"),
+                memPct = obj.number("mem_pct"),
+                memGb = obj.number("mem_gb"),
+                totalGb = obj.number("total_gb"),
+                diskPct = obj.number("disk_pct"),
+                load1 = obj.number("load_1"),
+                load5 = obj.number("load_5"),
+                topCpu = processes("top_cpu"),
+                topMem = processes("top_mem"),
+            )
+        }
+
+        private fun parseDurable(obj: JSONObject) = Durable(
+            enabled = obj.optBoolean("enabled"),
+            online = obj.optBoolean("online"),
+            tasks = obj.optJSONArray("tasks")?.objects().orEmpty().map {
+                DurableTask(
+                    it.optString("id"), it.optString("kind"), it.optString("label"),
+                    it.optString("status"), it.longOrNull("wake_at"), it.stringOrNull("target_id"),
+                )
+            },
+            detective = obj.optJSONObject("detective")?.let {
+                Detective(
+                    it.optString("incident_id"), it.optString("brief"), it.optString("action"),
+                    it.number("confidence"), it.longOrNull("at"), it.optString("source"),
+                )
+            },
+        )
 
         private fun parseMonitor(json: JSONObject): Boolean {
             if (!json.has("monitor") || json.isNull("monitor")) return false
@@ -339,6 +597,21 @@ class Controller(url: String, password: String) {
             return monitor.stringOrNull("policy")?.takeIf { it.isNotBlank() }
         }
 
+        private fun parseErrorDetail(response: Response): String? = runCatching {
+            val raw = JSONObject(response.peekBody(8192).string())
+            when (val detail = raw.opt("detail")) {
+                is String -> detail.trim().take(300)
+                is JSONArray -> (0 until detail.length()).mapNotNull { i ->
+                    when (val item = detail.opt(i)) {
+                        is String -> item.trim().takeIf(String::isNotEmpty)
+                        is JSONObject -> item.stringOrNull("msg")?.trim()?.takeIf(String::isNotEmpty)
+                        else -> null
+                    }
+                }.distinct().joinToString("; ").trim().take(300)
+                else -> null
+            }
+        }.getOrNull()?.takeIf(String::isNotEmpty)
+
         private fun parseDecision(json: JSONObject): Decision? {
             val item = json.optJSONObject("decision") ?: return null
             val tier = item.stringOrNull("tier")?.takeIf { it.isNotBlank() } ?: return null
@@ -347,6 +620,7 @@ class Controller(url: String, password: String) {
                 tier = tier,
                 source = source,
                 probabilities = parseProbabilities(item),
+                action = item.stringOrNull("action")?.takeIf { it.isNotBlank() },
             )
         }
 
@@ -407,7 +681,8 @@ class Controller(url: String, password: String) {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val id = item.stringOrNull("id") ?: continue
-                map[id] = item
+                val hostId = item.stringOrNull("host_id")?.takeIf(String::isNotBlank) ?: "default"
+                map["$hostId:$id"] = item
             }
             return map
         }
@@ -416,15 +691,18 @@ class Controller(url: String, password: String) {
             (0 until array.length()).map { i ->
                 val item = array.getJSONObject(i)
                 val id = item.stringOrNull("id")
-                val meta = id?.let { dynamic[it] }
+                val hostId = item.stringOrNull("host_id")?.takeIf(String::isNotBlank) ?: "default"
+                val meta = id?.let { dynamic["$hostId:$it"] }
                 Service(
                     name = item.getString("name"),
                     status = item.getString("status"),
                     detail = item.getString("detail"),
-                    id = meta?.stringOrNull("id"),
+                    id = id,
                     kind = meta?.stringOrNull("kind"),
                     target = meta?.stringOrNull("target"),
+                    interval = meta?.optInt("interval", 0)?.takeIf { it > 0 },
                     paused = meta?.optBoolean("paused", false) ?: false,
+                    hostId = hostId,
                 )
             }
 

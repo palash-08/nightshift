@@ -26,6 +26,20 @@ class AlertNotifications(context: Context) {
             incoming.importance != NotificationManager.IMPORTANCE_NONE
     }
 
+    fun channelWarning(): String? {
+        if (!available()) return "Enable both Nightshift notification channels in Android settings."
+        val channel = manager?.getNotificationChannel(INCOMING_CHANNEL) ?: return null
+        return when {
+            channel.importance < NotificationManager.IMPORTANCE_HIGH ->
+                "Allow pop-ups for Incoming incidents in Android settings."
+            channel.sound == null -> "Incoming incidents are silent. Choose a sound in Android settings."
+            else -> null
+        }
+    }
+
+    fun fullScreenAllowed() = Build.VERSION.SDK_INT < 34 ||
+        runCatching { manager?.canUseFullScreenIntent() == true }.getOrDefault(false)
+
     fun ongoing(connected: Boolean): Notification {
         ensureChannels()
         val stopIntent = Intent(context, AlertService::class.java).setAction(AlertService.STOP)
@@ -62,19 +76,41 @@ class AlertNotifications(context: Context) {
         return builder.build()
     }
 
-    fun incoming(revision: String) {
+    fun incoming(room: Room, refresh: Boolean = false) {
         val nm = manager ?: return
         ensureChannels()
+        val text = room.reminder?.message?.takeIf { it.isNotBlank() }
+            ?: room.failingService?.detail?.takeIf { it.isNotBlank() }
+            ?: "Open Nightshift to respond."
+        val title = if (room.reminder == null) room.alertTitle else "Missed call · ${room.alertTitle}"
+        val redacted = Notification.Builder(context, INCOMING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_alert)
+            .setContentTitle("Nightshift")
+            .setContentText("Incident alert · Unlock to view")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .build()
         val notification = Notification.Builder(context, INCOMING_CHANNEL)
             .setSmallIcon(R.drawable.ic_alert)
-            .setContentTitle("Incoming incident")
-            .setContentText("Open Nightshift to respond.")
-            .setCategory(Notification.CATEGORY_EVENT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setColor(0xFF818CF8.toInt())
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOnlyAlertOnce(refresh)
+            .apply {
+                if (refresh) setGroup("incident").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+                else if (fullScreenAllowed()) setFullScreenIntent(mainIntent(), true)
+            }
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(redacted)
             .setAutoCancel(true)
             .setContentIntent(mainIntent())
-            .addAction(action(revision, "Answer", "answer"))
-            .addAction(action(revision, "Decline", "hangup"))
+            .apply {
+                if (room.incidentId != null) {
+                    addAction(action(room, "Answer", "answer"))
+                    addAction(action(room, "Decline", "hangup"))
+                }
+            }
             .build()
         nm.notify(INCOMING_ID, notification)
     }
@@ -83,15 +119,17 @@ class AlertNotifications(context: Context) {
         manager?.cancel(INCOMING_ID)
     }
 
-    private fun action(revision: String, title: String, kind: String): Notification.Action {
+    private fun action(room: Room, title: String, kind: String): Notification.Action {
+        val requestCode = if (kind == "answer") ANSWER_REQUEST_CODE else HANGUP_REQUEST_CODE
         val intent = Intent(context, AlertActionActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra("revision", revision)
+            .putExtra("incident", room.incidentId)
+            .putExtra("reminder", room.reminder?.id)
             .putExtra("kind", kind)
-            .setAction("pro.palash.nightshift.$kind.$revision")
+            .setAction("pro.palash.nightshift.$kind")
         val pendingIntent = PendingIntent.getActivity(
             context,
-            0,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -134,10 +172,10 @@ class AlertNotifications(context: Context) {
             setShowBadge(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
-        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ?: Settings.System.DEFAULT_NOTIFICATION_URI
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: Settings.System.DEFAULT_RINGTONE_URI
         val soundAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         val incoming = NotificationChannel(
@@ -148,16 +186,18 @@ class AlertNotifications(context: Context) {
             description = "Alerts when an incident requires attention."
             setSound(soundUri, soundAttrs)
             enableVibration(true)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannels(listOf(ongoing, incoming))
     }
 
     private companion object {
         const val ONGOING_CHANNEL = "nightshift_alerts_service"
-        const val INCOMING_CHANNEL = "nightshift_alerts_incoming"
+        const val INCOMING_CHANNEL = "nightshift_incoming_calls_v2"
         const val INCOMING_ID = 1002
         const val MAIN_REQUEST_CODE = 1
         const val STOP_REQUEST_CODE = 2
+        const val ANSWER_REQUEST_CODE = 10
+        const val HANGUP_REQUEST_CODE = 11
     }
 }

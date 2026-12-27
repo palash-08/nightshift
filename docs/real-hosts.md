@@ -48,10 +48,20 @@ Keep the controller outside the monitored host's failure domain. Use a private H
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /api/monitors` | Lists configured monitors, live states, and `config_version`. |
-| `POST /api/monitors/prompt` | Parses natural-language intent via DeepSeek V4.1 Flash (or offline fallback), validates the spec, and runs Prism. |
-| `POST /api/monitors/{id}/pause` | Creates a 45-second pending approval to pause the monitor. |
+| `POST /api/monitors` | Validates a structured monitor spec and adds it after Prism approval. |
+| `POST /api/monitors/prompt` | Parses natural-language intent via DeepSeek V4.1 Flash (or offline fallback), answers live multi-host VM Q&A, runs briefings, validates specs, and gates edits with Prism. |
+| `POST /api/briefing` | Generates an English (`en-IN`) or Hinglish (`hinglish`) spoken summary across connected hosts, monitors, incidents, and durable tasks. |
+| `POST /api/monitors/{id}/pause` | Creates a 45-second pending approval to pause or timed-snooze (`duration_sec`) the monitor. |
 | `POST /api/monitors/{id}/resume` | Resumes a paused monitor immediately. |
 | `DELETE /api/monitors/{id}` | Creates a 45-second pending approval to remove the monitor. |
+
+Add another private Linux host (for example over Tailscale) by running the Go agent with a distinct `-host` name and the same `NIGHTSHIFT_AGENT_TOKEN`:
+
+```sh
+NIGHTSHIFT_AGENT_TOKEN="$token" ./nightshift-agent -dynamic -host aws -controller https://your-controller.ts.net:8443 -interval 3s
+```
+
+Each host streams lightweight `/proc` and `syscall.Statfs` metrics into `snapshot().hosts`, powering fleet cards and cross-host questions like *"What's using CPU right now?"*.
 
 Guardrails: max `25` monitors per host, minimum interval `5s`, no arbitrary shell commands, no redirects/userinfo in URLs, and cloud metadata endpoints blocked. Adding or resuming a read-only monitor applies immediately after validation and Prism approval; pausing or removing always requires a single-use 45-second operator approval.
 
@@ -69,4 +79,4 @@ Autonomous mode pre-authorizes only an exited, unreachable managed child. DeepSe
 
 There is one restart attempt per incident and a 15-minute cooldown on automatic restarts. If the service stays down after the attempt, Nightshift rings for manual investigation. Read-only questions can use up to 12 recent messages for context. The controller sends sanitized health facts (including up to `2 KB` of `journalctl` output on a systemd failure transition) and conversational input to Sarvam. Probe response bodies stay off the controller.
 
-The SQLite file (`NIGHTSHIFT_DB`, default `nightshift.sqlite3`) stores monitors, incidents, an event outbox, attempts, and activity (capped at `500` rows). Protect it as private data. The console shows the latest 40 events. A controller restart drops approvals and escalates unfinished incidents instead of replaying queued actions.
+The SQLite file (`NIGHTSHIFT_DB`, default `nightshift.sqlite3`, mode `0600` with WAL + `synchronous=FULL`) stores monitors, incidents, redacted transcripts/briefings/investigations, an outbox, deduplication records, and activity (capped at `500` rows, with periodic retention pruning). Protect it as private data. Unauthenticated `GET`/`HEAD` probes at `/healthz` and `/readyz` expose minimal liveness and readiness JSON only. See [deploy/README.md](../deploy/README.md) for hardened `systemd` units and online SQLite backups. A controller restart drops repair approvals and escalates unfinished incidents instead of replaying queued actions.

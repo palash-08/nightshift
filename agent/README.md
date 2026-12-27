@@ -15,7 +15,9 @@ See [controller setup](../docs/real-hosts.md) first.
 | --- | --- | --- |
 | `-url` | `http://127.0.0.1:18990/health` | Optional base HTTP health endpoint to probe (`http`/`https`, no userinfo). |
 | `-controller` | `http://127.0.0.1:8000` | Nightshift controller base URL (`http`/`https`, no userinfo). |
-| `-interval` | `3s` | Heartbeat interval (must be positive). |
+| `-interval` | `3s` | Heartbeat interval (minimum `1s`). |
+| `-host` | OS hostname | Stable sanitized `host_id` (`[a-z0-9._-]`, max 48 chars) reported to the controller for multi-host fleet views. |
+| `-allow-insecure-http` | `false` | Permit plain `http://` for non-loopback `-controller` URLs (not recommended; default requires HTTPS). |
 | `-dynamic` | `false` | Run only controller-synced dynamic monitors (skip the base `-url` probe). |
 | `-demo` | `false` | Supervise a local managed HTTP worker on `127.0.0.1:18990` via the same binary. |
 
@@ -26,7 +28,7 @@ Dynamic-only monitoring (add, list, pause, resume, and remove checks from the co
 ```bash
 export NIGHTSHIFT_AGENT_TOKEN="replace-with-shared-secret"
 go build -o nightshift-agent .
-./nightshift-agent -dynamic -controller http://127.0.0.1:8100 -interval 3s
+./nightshift-agent -dynamic -host oracle -controller http://127.0.0.1:8100 -interval 3s
 ```
 
 Probe a base local HTTP service alongside dynamic monitors:
@@ -52,9 +54,11 @@ Each probe result includes a `checked_at` timestamp so cached readings reported 
 Every `-interval`, the agent sends `POST <controller>/api/agent/report` with `Authorization: Bearer <NIGHTSHIFT_AGENT_TOKEN>` and JSON containing:
 
 - Optional base probe fields (`healthy`, `detail`, `managed`, `stopped`, `base_probe`)
+- `host_id` (sanitized host identifier for multi-host fleet tracking)
 - `boot_id` (32-char random hex per startup)
 - `config_version` (integer)
 - `monitors` (latest cached per-monitor results)
+- `host` (periodic pure `/proc` + `syscall.Statfs` host overview with CPU, RAM, disk, load, and top 5 CPU/RAM process names — zero subprocesses and never reads `cmdline` or `environ`)
 
 The controller replies with:
 
@@ -71,6 +75,6 @@ The controller replies with:
 ## Security Properties
 
 - Fails closed on missing/blank `NIGHTSHIFT_AGENT_TOKEN`, invalid URLs, non-positive `-interval`, unexpected arguments, non-200 controller responses, unknown JSON fields, or unknown actions.
-- Does not follow HTTP redirects when probing or reporting (prevents leaking the bearer token).
-- No shell execution, no arbitrary commands, and no system service changes.
-- Cloud metadata addresses (`169.254.169.254`, `100.100.100.200`, `metadata.google.internal`, `fd00:ec2::254`) are blocked on both controller and agent.
+- Does not follow HTTP redirects when probing or reporting (prevents leaking the bearer token); enforces HTTPS for non-loopback controllers unless `-allow-insecure-http` is explicitly set.
+- Strips `NIGHTSHIFT_AGENT_TOKEN` from `systemctl`/`journalctl` subprocess environments, bounds `journalctl` output, uses `--` before unit names, and runs probes with `Setpgid` + `WaitDelay` timeouts.
+- Enforces connection-time `net.Dialer.Control` SSRF checks (normalizing IPv6-mapped addresses and zone IDs) to block link-local and cloud metadata addresses (`169.254.0.0/16`, `169.254.170.2`, `169.254.170.23`, `100.100.100.200`, `fd00:ec2::254`, `fe80::/10`) while allowing private LAN/Tailscale targets.

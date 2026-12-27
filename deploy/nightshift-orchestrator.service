@@ -1,0 +1,57 @@
+[Unit]
+Description=Nightshift Durable Sidecar (pi-durable)
+Documentation=https://github.com/palash-08/nightshift
+After=network-online.target nightshift-controller.service
+Wants=network-online.target nightshift-controller.service
+
+[Service]
+Type=simple
+User=nightshift
+Group=nightshift
+WorkingDirectory=/opt/nightshift/orchestrator
+EnvironmentFile=/etc/nightshift/orchestrator.env
+Environment=NIGHTSHIFT_CONTROLLER=http://127.0.0.1:8100
+Environment=NIGHTSHIFT_DURABLE_DB=/var/lib/nightshift/nightshift-durable.sqlite3
+Environment=NIGHTSHIFT_ESCALATION_MS=60000
+Environment=NIGHTSHIFT_OUTBOX_POLL_MS=1000
+# Requires Node.js >= 22.19.0 (for node:sqlite and pi-durable). Update path if installed elsewhere.
+ExecStart=/usr/local/bin/node /opt/nightshift/orchestrator/worker.mjs
+StateDirectory=nightshift
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+TimeoutStopSec=20s
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nightshift
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=384M
+TasksMax=64
+LimitNOFILE=1024
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

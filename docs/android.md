@@ -1,6 +1,6 @@
 # Android operator app
 
-The Kotlin and Jetpack Compose app connects to the same room as the web console. It checks for changes every two seconds while open. For lock-screen notifications, enable background alerts for the current session.
+The Kotlin and Jetpack Compose app connects to the same room as the web console with a three-tab **Midnight Indigo-Slate** interface (`Chat`, `Monitors`, `Activity`). It refreshes live state every two seconds while open, and supports optional lock-screen incident notifications over an authenticated WebSocket.
 
 ## Build and connect
 
@@ -15,16 +15,16 @@ Install `app/build/outputs/apk/debug/app-debug.apk` on Android 8.0 or later.
 
 1. Start the [controller](../README.md#quick-start) or [private monitor](real-hosts.md). Keep the controller on loopback and use a private HTTPS origin reachable from your phone, such as Tailscale Serve.
 2. Enter the origin without an API path. Leave the password empty when running without monitoring mode. For monitoring use the operator password. The app remembers only the address. Reconnect after process death or after activity recreation with alerts disabled. The agent token and Sarvam key stay off the phone.
-3. Answer incoming calls on Android to hear the brief. Tap **Mic**, speak, then tap **Send voice** or **Discard**. The countdown shows when the clip will send automatically at 20 seconds. Switching away cancels unfinished recording and stops playback.
-4. Review any proposed action and approve or deny within 45 seconds. Replies carry the revision and approval ID from when you started speaking. If another screen changed the incident, review the new state before replying again.
+3. In **Chat**, ask live host questions (e.g. *"What's using CPU right now?"*), manage monitors by text, **standby voice input**, or **Hands-free** voice mode (16 kHz mono PCM, hardware echo cancellation, adaptive VAD + barge-in, pauses during approval prompts). Tap **Briefing** (**English** / **Hinglish**) for a spoken summary via Sarvam Bulbul. Use the header **Mute** icon or the animated **Speaking · Tap to stop** pill to silence playback immediately. Answer incoming calls to hear the brief, or tap **Mic**, speak, and tap **Send** or **Discard** (auto-sends at 20 seconds; recording bar stays visible across tabs).
+4. In **Monitors**, inspect per-host **CPU / RAM / Disk** gauges and top processes, add checks via the **+ Add** bottom sheet, or tap **Pause** to pause indefinitely or snooze for `15m`, `1h`, or `4h` via `pi-durable`. Review any proposed action and approve or deny within 45 seconds. Replies carry the revision and approval ID from when you started speaking. If another screen changed the incident, review the new state before replying again.
 
-Expand **Safety** to see the recovery policy, the latest decision and its source, and the six most recent audit entries in local time. Probability bars appear only for scores returned by the controller. A local rule can block a request even when Prism assigns a low block probability.
+Open **Activity** to see the recovery policy, Prism safety probability bars, `pi-durable` sidecar status, the latest **Detective** investigation brief and active countdown timers, and timestamped audit history. Probability bars appear only for scores returned by the controller. A local rule can block a request even when Prism assigns a low block probability.
 
 Without a server-side Sarvam key, use typed replies and buttons. Audio uses the controller's transcription and speech endpoints and may consume credits. **Leave** disconnects this phone. **Hang up** changes the shared call state.
 
 ## Background alerts
 
-Tap **Enable background alerts** on the connected screen. Grant notification permission if prompted. Wait for **Alerts connected**. Incoming incidents show **Incoming incident** on the lock screen without exposing the transcript, service name or credentials. Unlock to **Answer** or **Decline**. Nightshift checks the current revision and ringing phase before sending either action. A decline pauses the shared call. Repair approvals remain inside the app. Microphone capture still requires an explicit tap.
+Tap **Enable background alerts** on the connected screen. Grant notification permission if prompted. Wait for **Alerts connected**. Incoming incidents use a high-importance call-style notification with `VISIBILITY_PRIVATE` (a redacted `"Incident alert · Unlock to view"` message appears on locked screens so monitor names and details never leak), checking `canUseFullScreenIntent()` on Android 14+ with a heads-up fallback, and re-alerting on missed-call `pi-durable` reminders. Unlock to **Answer** or **Decline**. Nightshift validates the stable `incident_id` and ringing phase before sending either action so heartbeats during unlock never expire a valid tap. A decline pauses the shared call. Repair approvals remain inside the app. Microphone capture still requires an explicit tap.
 
 The ongoing notification reports connection status. Select **Stop alerts** there, tap **Stop** in the app, or **Leave** the room to end monitoring on this phone. If the connection drops, the service clears the alert and retries after 1, 2, 4, 8, 16 and then 30 seconds. It reads the latest snapshot on reconnect. Short incidents resolving during an outage can be missed.
 

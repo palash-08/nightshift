@@ -47,8 +47,11 @@ func runDemoWorker(ctx context.Context, addr string) error {
 		serveErr <- nil
 	}()
 
+	wctx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
 	parentDone := make(chan struct{})
-	go watchParentDeath(ctx, parentDone)
+	go watchParentDeath(wctx, parentDone)
 
 	select {
 	case err := <-serveErr:
@@ -56,7 +59,9 @@ func runDemoWorker(ctx context.Context, addr string) error {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
 		return <-serveErr
 	case <-parentDone:
 		_ = srv.Close()
@@ -73,6 +78,9 @@ func runDemoWorker(ctx context.Context, addr string) error {
 
 func watchParentDeath(ctx context.Context, done chan struct{}) {
 	orig := os.Getppid()
+	if orig <= 1 {
+		return
+	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {

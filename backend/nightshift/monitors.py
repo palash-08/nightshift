@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from typing import Literal
 from urllib.parse import urlsplit
@@ -21,12 +22,14 @@ MAX_PROBES_PER_HOST = MAX_MONITORS
 
 METRICS = frozenset({"cpu_percent", "memory_percent", "disk_percent"})
 ALLOWED_MOUNTS = frozenset({"/", "/home", "/var", "/tmp"})
-UNIT_RE = re.compile(r"^[a-zA-Z0-9@_.-]{1,80}\.service$")
+UNIT_RE = re.compile(r"^[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service$")
 NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 _.:/()%-]{0,47}$")
 MONITOR_ID_RE = re.compile(r"^[a-f0-9]{12,32}$")
 METADATA_HOSTS = frozenset(
     {
         "169.254.169.254",
+        "169.254.170.2",
+        "169.254.170.23",
         "100.100.100.200",
         "metadata.google.internal",
         "metadata.goog",
@@ -58,9 +61,9 @@ def is_metadata_host(host: str) -> bool:
         return True
     try:
         ip = ipaddress.ip_address(clean)
-        if ip.is_link_local and str(ip) in METADATA_HOSTS:
-            return True
-        if str(ip) == "fd00:ec2::254":
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or str(ip) in METADATA_HOSTS:
             return True
     except ValueError:
         pass
@@ -117,16 +120,24 @@ def normalize_unit(raw: str) -> str:
     return value
 
 
-class MonitorSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class MonitorRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
-    id: str = Field(default_factory=lambda: uuid4().hex[:12], pattern=MONITOR_ID_RE.pattern)
-    name: str = Field(min_length=1, max_length=48)
+    name: str
     kind: Literal["http", "tcp", "metric", "systemd"]
-    target: str = Field(min_length=1, max_length=256)
-    interval: int = Field(default=0, ge=0, le=MAX_INTERVAL)
+    target: str
+    interval: int = 0
     threshold: float | None = None
     mount: str | None = None
+
+
+class MonitorSpec(MonitorRequest):
+    id: str = Field(
+        default_factory=lambda: uuid4().hex[:12], pattern=MONITOR_ID_RE.pattern
+    )
+    name: str = Field(min_length=1, max_length=48)
+    target: str = Field(min_length=1, max_length=256)
+    interval: int = Field(default=0, ge=0, le=MAX_INTERVAL)
     paused: bool = False
 
     @model_validator(mode="after")
@@ -175,6 +186,12 @@ class MonitorSpec(BaseModel):
                 self.mount = None
         return self
 
+    def contains_credentials(self) -> bool:
+        return any(
+            redact_secrets(field) != field or "[redacted]" in field
+            for field in (self.name, self.target)
+        )
+
     def agent_dict(self) -> dict:
         return {
             "id": self.id,
@@ -189,7 +206,7 @@ class MonitorSpec(BaseModel):
 
 
 class MonitorResult(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", strict=True)
 
     id: str = Field(pattern=MONITOR_ID_RE.pattern)
     healthy: bool
@@ -199,9 +216,37 @@ class MonitorResult(BaseModel):
     checked_at: int = Field(default=0, ge=0)
 
 
+class ProcSummary(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, max_length=32)
+    cpu: float = Field(ge=0, le=100)
+    mem_mb: float = Field(ge=0)
+
+
+class HostSummary(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", strict=True)
+
+    cpu_pct: float = Field(ge=0, le=100)
+    mem_pct: float = Field(ge=0, le=100)
+    mem_gb: float = Field(ge=0)
+    total_gb: float = Field(ge=0)
+    disk_pct: float = Field(ge=0, le=100)
+    load_1: float = Field(ge=0)
+    load_5: float = Field(ge=0)
+    top_cpu: list[ProcSummary] = Field(default_factory=list, max_length=5)
+    top_mem: list[ProcSummary] = Field(default_factory=list, max_length=5)
+
+
+def sanitize_host_id(value: str) -> str:
+    host = re.sub(r"[^a-zA-Z0-9._-]", "", value)[:48] or "default"
+    if redact_secrets(host) != host:
+        raise ValueError("Invalid host identifier")
+    return host
+
+
 def sanitize_log(text: str) -> str:
-    cleaned = "".join(ch if ch == "\n" or 32 <= ord(ch) < 127 else " " for ch in text)
-    return cleaned.strip()[:MAX_LOG_BYTES]
+    return redact_secrets(text).strip()[:MAX_LOG_BYTES]
 
 
 def looks_like_monitor_request(text: str) -> bool:
@@ -216,7 +261,10 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
     """Deterministic fallback parser when no LLM provider is configured."""
     raw = text.strip()
     lower = raw.lower()
-    if re.search(r"\b(list|show|what are you watching|active monitors)\b", lower):
+    if re.search(
+        r"\b(?:(?:list|show)\b.*\b(?:monitors|checks)|what are you watching|active monitors)\b|^list$",
+        lower,
+    ):
         return {"intent": "list_monitors"}
 
     for verb, intent in (
@@ -224,20 +272,45 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
         (r"(?:pause|mute|snooze)", "pause_monitor"),
         (r"(?:resume|unpause)", "resume_monitor"),
     ):
-        match = re.match(rf"(?i)^(?:please\s+)?{verb}\s+(?:the\s+)?(.+?)(?:\s+(?:monitor|check))?\.?$", raw)
+        match = re.match(rf"(?i)^(?:please\s+)?{verb}\s+(?:the\s+)?(.+?)\.?$", raw)
         if match:
-            query = match.group(1).strip().lower()
-            target = _find_monitor(monitors, query)
+            body = match.group(1).strip()
+            duration_sec = 0
+            if intent == "pause_monitor":
+                dur_match = re.search(
+                    r"(?i)\s+for\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)$",
+                    body,
+                )
+                if dur_match:
+                    val = int(dur_match.group(1))
+                    unit = dur_match.group(2).lower()
+                    duration_sec = val * (
+                        3600
+                        if unit.startswith("h")
+                        else 60
+                        if unit.startswith("m")
+                        else 1
+                    )
+                    duration_sec = min(86400, duration_sec)
+                    body = body[: dur_match.start()].strip()
+            body = re.sub(r"(?i)\s+(?:monitor|check)$", "", body).strip()
+            target = _find_monitor(monitors, body.lower())
             return {
                 "intent": intent,
                 "monitor_id": target.id if target else "",
-                "name": match.group(1).strip()[:48],
+                "name": body[:48],
+                "duration_sec": duration_sec,
             }
 
-    url_match = re.search(r"(https?://\S+)", raw, re.I)
-    if url_match and re.search(r"\b(watch|monitor|track|add|alert|check|ping)\b", lower):
+    url_match = re.search(r"(https?://\S+)", raw, re.IGNORECASE)
+    if url_match and re.search(
+        r"\b(watch|monitor|track|add|alert|check|ping)\b", lower
+    ):
         url = url_match.group(1).rstrip(".,;)")
-        host = urlsplit(url).hostname or "HTTP check"
+        try:
+            host = urlsplit(url).hostname or "HTTP check"
+        except ValueError:
+            return None
         interval = _extract_interval(lower, DEFAULT_INTERVAL)
         return {
             "intent": "add_monitor",
@@ -250,7 +323,7 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
     tcp_match = re.search(
         r"\b(?:watch|monitor|track|add|alert|check)\b.*?\b([a-zA-Z0-9.-]+):(\d{1,5})\b",
         raw,
-        re.I,
+        re.IGNORECASE,
     )
     if tcp_match:
         target = f"{tcp_match.group(1)}:{tcp_match.group(2)}"
@@ -265,7 +338,7 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
     port_match = re.search(
         r"\b(?:watch|monitor|track|add|alert|check)\b.*?\bport\s+(\d{1,5})\b",
         raw,
-        re.I,
+        re.IGNORECASE,
     )
     if port_match:
         port = port_match.group(1)
@@ -290,14 +363,23 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
             if word in ("ram", "memory")
             else "disk_percent"
         )
-        pct = re.search(r"(\d{1,2})\s*%?", lower[metric_match.end() :])
+        condition = re.sub(r"\bevery\s+\d+\s*\w*", "", lower[metric_match.end() :])
+        pct = re.search(r"\b(\d+(?:\.\d+)?)\s*%?", condition)
         threshold = float(pct.group(1)) if pct else (90.0 if word == "disk" else 85.0)
         mount = "/" if metric == "disk_percent" else None
         for candidate in sorted(ALLOWED_MOUNTS, key=len, reverse=True):
-            if candidate != "/" and re.search(rf"(?<!\S){re.escape(candidate)}(?!\S)", lower):
+            if candidate != "/" and re.search(
+                rf"(?<!\S){re.escape(candidate)}(?!\S)", lower
+            ):
                 mount = candidate
                 break
-        label = "CPU" if word == "cpu" else "Memory" if word in ("ram", "memory") else f"Disk {mount}"
+        label = (
+            "CPU"
+            if word == "cpu"
+            else "Memory"
+            if word in ("ram", "memory")
+            else f"Disk {mount}"
+        )
         return {
             "intent": "add_monitor",
             "kind": "metric",
@@ -342,7 +424,9 @@ def _find_monitor(monitors: list[MonitorSpec], query: str) -> MonitorSpec | None
 
 
 def _extract_interval(lower: str, default: int) -> int:
-    match = re.search(r"\bevery\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins)\b", lower)
+    match = re.search(
+        r"\bevery\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins)\b", lower
+    )
     if not match:
         return default
     value = int(match.group(1))
@@ -356,3 +440,43 @@ def _extract_service_label(lower: str) -> str | None:
         if name in lower:
             return name.title()
     return None
+
+
+_CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
+)
+_CREDENTIAL = re.compile(
+    r"""(?ix)
+    \b(?:authorization|proxy-authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?[^\s,;"']+
+    |\bbearer\s+[a-z0-9._~+/=-]+
+    |(?<![a-z])basic\s+[a-z0-9+/=]{12,}
+    |(?:\b|_)(?:api[-_]?subscription[-_]?key|api[-_]?key|password|passwd|pwd|
+        (?:access[-_]?|refresh[-_]?)?token|secret(?:[-_]?access[-_]?key)?|signature)
+        ["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&"']+)
+    |\bsk-[a-z0-9_-]+
+    |\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b
+    |(?<=://)[^/\s@]+@
+    """
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Sanitize untrusted human-readable text before display, storage or inference."""
+    for key in (
+        "NIGHTSHIFT_AGENT_TOKEN",
+        "NIGHTSHIFT_OPERATOR_PASSWORD",
+        "NIGHTSHIFT_ORCHESTRATOR_TOKEN",
+        "SARVAM_API_KEY",
+    ):
+        value = os.getenv(key)
+        if value and len(value) >= 8:
+            text = text.replace(value, "[redacted]")
+    return _CREDENTIAL.sub("[redacted]", _CONTROL.sub(" ", text))
+
+
+def redact_fields(value):
+    if isinstance(value, dict):
+        return {k: redact_fields(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_fields(v) for v in value]
+    return redact_secrets(value) if isinstance(value, str) else value

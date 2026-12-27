@@ -15,8 +15,29 @@ android {
         applicationId = "pro.palash.nightshift"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "1.0.0"
+    }
+    // An unconfigured release stays unsigned. Never substitute the debug key.
+    val keyStorePath = System.getenv("NIGHTSHIFT_KEYSTORE_PATH") ?: System.getenv("NIGHTSHIFT_KEYSTORE")
+    val storeSecret = System.getenv("NIGHTSHIFT_KEYSTORE_PASSWORD")
+    val alias = System.getenv("NIGHTSHIFT_KEYSTORE_ALIAS")
+    val keySecret = System.getenv("NIGHTSHIFT_KEYSTORE_KEY_PASSWORD") ?: storeSecret
+    val releaseKey = if (listOf(keyStorePath, storeSecret, alias, keySecret).all { !it.isNullOrBlank() }) {
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(requireNotNull(keyStorePath))
+            storePassword = storeSecret
+            keyAlias = alias
+            keyPassword = keySecret
+        }
+    } else null
+    buildTypes {
+        release {
+            signingConfig = releaseKey
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
     buildFeatures { compose = true }
 }

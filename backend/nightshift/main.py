@@ -1,9 +1,12 @@
-"""Nightshift API. Sandbox by default, private single-agent monitoring by opt-in."""
+"""Nightshift API. Sandbox by default, private monitoring by opt-in."""
 
 import asyncio
+import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from fastapi import (
@@ -14,27 +17,207 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers, MutableHeaders
 
-from .room import API_ERRORS, Event, Room
+from .room import API_ERRORS, Event, Room, report_failure
 from .sarvam import Sarvam
 
+logger = logging.getLogger(__name__)
+
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT / ".env")
+_env_file = ROOT / ".env"
+if _env_file.is_file() and os.access(_env_file, os.R_OK):
+    load_dotenv(_env_file)
+
+
+class BodyLimit:
+    """Bound actual API bytes, including requests with chunked transfer encoding."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if path == "/api/transcribe":
+            limit = 2_000_000
+        elif path == "/api/agent/report" and scope.get("method") == "POST":
+            limit = 131072
+        else:
+            limit = 65536
+        length = Headers(scope=scope).get("content-length", "0")
+        too_large = JSONResponse({"detail": "Request too large."}, 413)
+        if not length.isdecimal() or len(length) > 10 or int(length) > limit:
+            return await too_large(scope, receive, send)
+        body = bytearray()
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.disconnect":
+                return
+            chunk = msg.get("body", b"")
+            if len(body) + len(chunk) > limit:
+                return await too_large(scope, receive, send)
+            body.extend(chunk)
+            if not msg.get("more_body"):
+                break
+        consumed = False
+
+        async def replay():
+            nonlocal consumed
+            if consumed:
+                return await receive()
+            consumed = True
+            return {"type": "http.request", "body": bytes(body)}
+
+        await self.app(scope, replay, send)
+
+
+class Security:
+    def __init__(self, app, authenticated):
+        self.app = app
+        self.authenticated = authenticated
+        self.origins = {
+            item.strip().lower()
+            for item in os.getenv("NIGHTSHIFT_ALLOWED_ORIGINS", "").split(",")
+            if item.strip()
+        }
+        for origin in self.origins:
+            url = urlsplit(origin)
+            if (
+                url.scheme != "https"
+                or not url.hostname
+                or url.username is not None
+                or origin != f"https://{url.netloc}"
+                or any(c.isspace() for c in origin)
+            ):
+                raise ValueError(
+                    "NIGHTSHIFT_ALLOWED_ORIGINS must contain HTTPS origins"
+                )
+            _ = url.port
+
+    def allowed(self, scope):
+        headers = Headers(scope=scope)
+        origin = headers.get("origin")
+        if origin is None:
+            return self.authenticated or scope["type"] != "websocket"
+        if self.origins:
+            return origin.lower() in self.origins
+        host = headers.get("host", "").lower()
+        if not host:
+            return False
+        if origin.lower() == f"https://{host}" and "x-forwarded-proto" not in headers:
+            return True
+        proto = (
+            headers.get("x-forwarded-proto", scope.get("scheme", "http"))
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
+        proto = {"ws": "http", "wss": "https"}.get(proto, proto)
+        return proto in {"http", "https"} and origin.lower() == f"{proto}://{host}"
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in {"http", "websocket"}:
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def secure_send(message):
+            nonlocal started
+            if message["type"] in {
+                "http.response.start",
+                "websocket.http.response.start",
+                "websocket.accept",
+            }:
+                started = True
+                headers = MutableHeaders(scope=message)
+                headers.update(
+                    {
+                        "X-Content-Type-Options": "nosniff",
+                        "X-Frame-Options": "DENY",
+                        "Referrer-Policy": "no-referrer",
+                        "Permissions-Policy": "microphone=(self)",
+                        "Content-Security-Policy": (
+                            "default-src 'self'; connect-src 'self' ws: wss:; "
+                            "media-src 'self' blob: data:; img-src 'self' blob: data:; "
+                            "style-src 'self' 'unsafe-inline'; object-src 'none'; "
+                            "base-uri 'self'; frame-ancestors 'none'"
+                        ),
+                    }
+                )
+                if scope["path"].startswith("/api/"):
+                    headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        if (
+            scope["type"] == "websocket" or scope["path"].startswith("/api/")
+        ) and not self.allowed(scope):
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            return await JSONResponse({"detail": "Origin mismatch"}, 403)(
+                scope, receive, secure_send
+            )
+        try:
+            await self.app(scope, receive, secure_send)
+        except Exception as exc:  # noqa: BLE001 - final ASGI boundary keeps errors private
+            logger.error(
+                '{"event":"%s","error":"%s"}',
+                "database_error" if isinstance(exc, sqlite3.Error) else "request_error",
+                type(exc).__name__,
+            )
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1011})
+            elif not started:
+                await JSONResponse({"detail": "Internal server error."}, 500)(
+                    scope, receive, secure_send
+                )
 
 
 def create_app(provider=None, *, monitor=None):
     if monitor:
-        from .monitor import Access, MonitorRoom, PromptRequest, Report, RevisionRequest
+        from .monitor import (
+            Access,
+            BriefingRequest,
+            DurableGraphRequest,
+            InvestigationRequest,
+            MonitorRoom,
+            PromptRequest,
+            ReminderRequest,
+            Report,
+            RevisionRequest,
+            UnpauseRequest,
+        )
+        from .monitors import MonitorRequest
 
-        room = MonitorRoom(provider, monitor)
+        try:
+            room = MonitorRoom(provider, monitor)
+        except sqlite3.Error as exc:
+            logger.error(
+                '{"event":"database_error","operation":"startup","error":"%s"}',
+                type(exc).__name__,
+            )
+            raise RuntimeError("Could not open monitoring database.") from None
     else:
         room = Room(provider)
 
+    def watcher_finished(task):
+        if not task.cancelled():
+            error = task.exception()
+            logger.error(
+                '{"event":"watcher_terminated","error":"%s"}', type(error).__name__
+            )
+
     @asynccontextmanager
     async def lifespan(app):
+        if isinstance(provider, Sarvam):
+            provider.open()
         if monitor:
             task = asyncio.create_task(room.watch())
+            app.state.watcher = task
+            task.add_done_callback(watcher_finished)
         try:
             yield
         finally:
@@ -42,10 +225,49 @@ def create_app(provider=None, *, monitor=None):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 await room.close()
+            if isinstance(provider, Sarvam):
+                await provider.close()
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(BodyLimit)
     if monitor:
         app.add_middleware(Access, settings=monitor)
+    app.add_middleware(Security, authenticated=bool(monitor))
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        # Never echo raw inputs (credentials or unencodable NaN/Infinity).
+        return JSONResponse(
+            {
+                "detail": [
+                    {"loc": e["loc"], "type": e["type"], "msg": "Invalid input."}
+                    for e in exc.errors()
+                ]
+            },
+            422,
+        )
+
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
+    async def health():
+        return {"ok": True}
+
+    @app.api_route("/readyz", methods=["GET", "HEAD"])
+    async def ready():
+        ok = True
+        if monitor:
+            task = getattr(app.state, "watcher", None)
+            try:
+                ok = bool(
+                    task
+                    and not task.done()
+                    and room.db.execute("SELECT 1").fetchone() == (1,)
+                )
+            except sqlite3.Error:
+                logger.error('{"event":"database_error","operation":"readiness"}')
+                ok = False
+        return JSONResponse({"ok": ok}, 200 if ok else 503)
+
+    if monitor:
 
         @app.post("/api/agent/report")
         async def report(data: Report):
@@ -60,6 +282,14 @@ def create_app(provider=None, *, monitor=None):
                     "monitors": room._monitor_views(),
                 }
 
+        @app.post("/api/monitors")
+        async def add_monitor(data: MonitorRequest):
+            return await room.add_monitor(data)
+
+        @app.post("/api/briefing")
+        async def briefing(data: BriefingRequest | None = None):
+            return await room.briefing(data.lang if data else "en-IN")
+
         @app.post("/api/monitors/prompt")
         async def prompt_monitor(data: PromptRequest):
             return await room.prompt(data.text, data.revision)
@@ -67,7 +297,10 @@ def create_app(provider=None, *, monitor=None):
         @app.post("/api/monitors/{monitor_id}/pause")
         async def pause_monitor(monitor_id: str, data: RevisionRequest | None = None):
             return await room.request_monitor_change(
-                monitor_id, "pause_monitor", data.revision if data else None
+                monitor_id,
+                "pause_monitor",
+                data.revision if data else None,
+                data.duration_sec if data else 0,
             )
 
         @app.post("/api/monitors/{monitor_id}/resume")
@@ -81,6 +314,36 @@ def create_app(provider=None, *, monitor=None):
             return await room.request_monitor_change(
                 monitor_id, "remove_monitor", revision
             )
+
+        @app.get("/api/orchestrator/outbox")
+        async def orchestrator_outbox(after: int = 0, limit: int = 50):
+            async with room.lock:
+                return room.outbox_after(after, limit)
+
+        @app.get("/api/orchestrator/facts/{incident_id}")
+        async def orchestrator_facts(incident_id: str):
+            async with room.lock:
+                return room.orchestrator_facts(incident_id)
+
+        @app.post("/api/orchestrator/investigation")
+        async def orchestrator_investigation(data: InvestigationRequest):
+            async with room.lock:
+                return room.apply_investigation(data)
+
+        @app.post("/api/orchestrator/reminder")
+        async def orchestrator_reminder(data: ReminderRequest):
+            async with room.lock:
+                return room.apply_reminder(data)
+
+        @app.post("/api/orchestrator/unpause")
+        async def orchestrator_unpause(data: UnpauseRequest):
+            async with room.lock:
+                return room.apply_unpause(data)
+
+        @app.post("/api/orchestrator/graph")
+        async def orchestrator_graph(data: DurableGraphRequest):
+            async with room.lock:
+                return room.update_durable_graph(data)
 
     app.state.room = room
 
@@ -96,37 +359,51 @@ def create_app(provider=None, *, monitor=None):
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket):
-        if ws.headers.get("origin") and ws.headers["origin"].split("://")[
-            -1
-        ] != ws.headers.get("host"):
-            await ws.close(code=1008)
+        if len(room.listeners) >= 32:
+            await ws.close(code=1013)
             return
-        await ws.accept()
         changed = asyncio.Event()
         room.listeners.add(changed)
-        disconnected = asyncio.create_task(ws.receive())
+        reader = None
+
+        async def read_until_disconnect():
+            try:
+                while (await ws.receive())["type"] != "websocket.disconnect":
+                    pass
+            finally:
+                changed.set()
+
         try:
-            while not disconnected.done():
+            await ws.accept()
+            reader = asyncio.create_task(read_until_disconnect())
+            while not reader.done():
                 async with room.lock:
                     room.expire()
                     changed.clear()
                     snapshot = room.snapshot()
-                await ws.send_json(snapshot)
-                while not changed.is_set() and not disconnected.done():
+                await asyncio.wait_for(ws.send_json(snapshot), 5)
+                while not changed.is_set() and not reader.done():
                     try:
                         await asyncio.wait_for(changed.wait(), 1)
                     except asyncio.TimeoutError:
                         async with room.lock:
                             room.expire()
-        except (WebSocketDisconnect, OSError):
+        except asyncio.TimeoutError:
+            try:
+                await asyncio.wait_for(ws.close(code=1013), 1)
+            except (asyncio.TimeoutError, OSError, RuntimeError):
+                pass
+        except (WebSocketDisconnect, OSError, RuntimeError):
             pass
         finally:
             room.listeners.discard(changed)
-            disconnected.cancel()
+            if reader:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
 
     @app.post("/api/transcribe")
     async def transcribe(request: Request):
-        mime = request.headers.get("content-type", "").split(";")[0]
+        mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if not provider or mime not in {
             "audio/webm",
             "audio/ogg",
@@ -146,6 +423,7 @@ def create_app(provider=None, *, monitor=None):
                 )
             }
         except API_ERRORS:
+            report_failure("transcribe")
             raise HTTPException(502, "Transcription failed. Try typing.")
 
     @app.get("/api/speech/{line_id}")
@@ -158,11 +436,22 @@ def create_app(provider=None, *, monitor=None):
             ),
             None,
         )
+        if (
+            not line
+            and monitor
+            and room.latest_briefing
+            and room.latest_briefing["id"] == line_id
+        ):
+            line = room.latest_briefing
         if not line or not provider:
             raise HTTPException(404)
         try:
-            return Response(await provider.speak(line["text"]), media_type="audio/wav")
+            kwargs = {"lang": line["lang"]} if "lang" in line else {}
+            return Response(
+                await provider.speak(line["text"], **kwargs), media_type="audio/wav"
+            )
         except API_ERRORS:
+            report_failure("speech")
             raise HTTPException(502, "Speech unavailable.")
 
     dist = ROOT / "frontend/dist"

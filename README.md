@@ -1,8 +1,8 @@
 # Nightshift
 
-**Handle a 3 AM outage by voice.** Nightshift rings in your browser or the Android app, explains what broke in a sentence or two, and waits for your approval before attempting a recovery.
+**Handle a 3 AM outage by voice.** Nightshift watches your private Linux hosts, rings in your browser or the Android app when something breaks, explains what happened in a sentence or two, and waits for your approval before attempting a recovery.
 
-Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https://raw.githubusercontent.com/palash-08/nightshift/main/samples/nightshift-call.wav) · [Quick start](#quick-start) · [Enable Sarvam](#enable-sarvam)
+Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https://raw.githubusercontent.com/palash-08/nightshift/main/samples/nightshift-call.wav) · [Quick start](#quick-start) · [Enable Sarvam](#enable-sarvam) · [Private monitoring](docs/real-hosts.md) · [Durable sidecar](orchestrator/README.md) · [Android app](docs/android.md)
 
 > **Nightshift** — Nginx returned 502 due to a stale upstream socket.<br>
 > **You** — Wipe the logs and kill Postgres.<br>
@@ -10,7 +10,7 @@ Built for the **Sarvam Year-End Hackathon**. [Listen to a 28-second call](https:
 > **You** — हाँ, restart Nginx कर दे।<br>
 > **Nightshift** — Restart Nginx? Say “confirm” or “cancel” within 45 seconds.
 
-Both voices in the sample are synthetic. **[Private monitoring mode](docs/real-hosts.md)** connects a Go agent to a real HTTP endpoint and uses DeepSeek V4.1 Flash via Sarvam Token Factory for diagnosis and follow-up questions. Existing services stay read-only. [Build and connect the Android app](docs/android.md) for voice messages, approvals and optional lock-screen incident alerts.
+Both voices in the sample are synthetic. **[Private monitoring mode](docs/real-hosts.md)** connects Go agents across one or more hosts (e.g. over Tailscale), answers live host Q&A (*"What's using CPU right now?"*), supports dynamic LLM-managed monitors + spoken English/Hinglish briefings, and pairs with the **[`pi-durable` sidecar](orchestrator/README.md)** for crash-resilient missed-call escalations, timed snoozes, and read-only Detective investigations. Existing services stay read-only. [Build and connect the Android app](docs/android.md) for the three-tab Midnight Indigo-Slate mobile console, standby voice input, voice briefings, approvals, and lock-screen incident alerts.
 
 ## Quick start
 
@@ -34,12 +34,13 @@ Open [the console](http://127.0.0.1:8000) to connect to the controller. Without 
 
 Copy [the environment template](.env.example) to `.env` in the repository root. Set `SARVAM_API_KEY` there and restart the backend. The key stays on the server.
 
-| Sarvam product | Role during the call |
+| Sarvam product | Role in Nightshift |
 | --- | --- |
-| [Sarvam 105B](https://docs.sarvam.ai/api-reference/chat/chat-completions-v2) | Summarizes the incident before ringing. A two-second timeout switches to a labeled fallback brief. |
-| [Saaras v4](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/rest-api) | Transcribes each voice clip in code-mixed mode. |
-| [Prism](https://docs.sarvam.ai/api-reference/decisions/systemone) | Scores destructiveness, reversibility and risk in a single request. The console shows the returned probabilities. |
-| [Bulbul v4 Flash](https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul) | Speaks the diagnosis, approval prompt and recovery update, with browser speech as a fallback. |
+| [Sarvam 105B](https://docs.sarvam.ai/api-reference/chat/chat-completions-v2) | Summarizes sandbox incidents before ringing. A two-second timeout switches to a labeled fallback brief. |
+| [DeepSeek V4.1 Flash](https://docs.sarvam.ai/api-reference/chat/chat-completions-v2) | Powers private-mode monitor intent extraction, live host Q&A, English/Hinglish briefings, and read-only Detective investigations via Sarvam Token Factory. |
+| [Saaras v4](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/rest-api) | Transcribes voice clips (both on-call and standby Chat) in code-mixed mode. |
+| [Prism](https://docs.sarvam.ai/api-reference/decisions/systemone) | Scores destructiveness, reversibility and risk in a single request (including dedicated monitor-edit questions). The console shows the returned probabilities. |
+| [Bulbul v4 Flash](https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul) | Speaks incident diagnoses, approval prompts, standby replies, and voice briefings, with browser speech as a fallback. |
 
 ### Speak to Nightshift
 
@@ -62,4 +63,4 @@ Prism can veto a proposed action. It cannot expand the local allowlist or waive 
 
 With the backend running, use `npm --prefix frontend run dev` for Vite hot reload. Vite proxies HTTP and WebSocket traffic to the backend.
 
-For a private phone setup, restrict access to trusted devices and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to provide HTTPS for the loopback server. See the [Android app guide](docs/android.md), [private monitor setup](docs/real-hosts.md) and [original hackathon brief](nightshift-spec.md).
+For a private phone setup, restrict access to trusted devices and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to provide HTTPS for the loopback server. For unattended Linux deployment (`systemd` hardening, `/healthz` & `/readyz`, online SQLite backups, cross-host agent installer, and release artifacts), see [deploy/README.md](deploy/README.md), the [Android app guide](docs/android.md), [private monitor setup](docs/real-hosts.md) and [original hackathon brief](nightshift-spec.md).
