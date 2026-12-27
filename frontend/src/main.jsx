@@ -12,14 +12,18 @@ import {
   Cpu,
   Database,
   Eye,
+  Globe,
   HardDrive,
   Headphones,
   History,
   Mic,
   MicOff,
   MoonStar,
+  Pause,
   Phone,
   PhoneOff,
+  Play,
+  Plug,
   Radar,
   Radio,
   RotateCcw,
@@ -28,13 +32,14 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import "@fontsource-variable/manrope";
+import "@fontsource-variable/inter";
 import "@fontsource/ibm-plex-mono/400.css";
 import "./style.css";
 import { enableSound, ring, silence, speak, useVoice } from "./voice";
@@ -78,86 +83,50 @@ const statusLabel = (service) =>
     : service.status === "unknown"
       ? service.detail || "Unknown"
       : (service.detail || "Critical").split(";")[0];
-function Landscape() {
+
+// A fixed waveform frames the call indicator without implying microphone input.
+const waveHeights = [
+  3, 5, 3, 8, 5, 11, 7, 3, 6, 10, 14, 8, 5, 9, 17, 24, 13, 6, 10, 7, 3, 9, 16,
+  8, 14, 28, 46, 32, 13, 7, 17, 11, 5, 8, 13, 21, 10, 7, 4, 8,
+];
+function Waveform() {
   return (
-    <svg
-      className="landscape"
-      viewBox="0 0 600 530"
-      preserveAspectRatio="xMidYMax slice"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="mist" x2="0" y2="1">
-          <stop stopColor="#6363bd" />
-          <stop offset="1" stopColor="#1e2242" />
-        </linearGradient>
-        <linearGradient id="shade" x2="0" y2="1">
-          <stop stopColor="#242944" />
-          <stop offset="1" stopColor="#0c1120" />
-        </linearGradient>
-      </defs>
-      {Array.from({ length: 110 }, (_, i) => (
-        <circle
-          key={i}
-          cx={(i * 233.2) % 600}
-          cy={(i * i * 21.3) % 411}
-          r={i % 9 === 0 ? 1.4 : 0.72}
-          fill="#c1c9ff"
-          opacity={0.2 + (i % 7) / 10}
-        />
+    <div className="waveform">
+      {waveHeights.map((height, i) => (
+        <i key={i} style={{ height }} />
       ))}
-      <path
-        fill="url(#mist)"
-        opacity=".54"
-        d="M0 302L34 320 48 317 87 341 108 339 138 357 155 351 215 381 255 375 289 385 328 374 360 379 405 353 421 358 466 332 490 339 539 308 572 317 600 293V530H0Z"
-      />
-      <path
-        fill="#30365f"
-        d="M0 333L28 349 46 347 112 375 137 377 206 409 282 417 325 407 382 401 442 374 466 373 504 352 537 355 600 323V530H0Z"
-      />
-      <path
-        fill="url(#shade)"
-        d="M0 348 Q56 358 125 400 T302 443 Q377 440 462 396 T600 354V530H0Z"
-      />
-      {Array.from({ length: 100 }, (_, i) => {
-        const x = i * 6,
-          y =
-            491 -
-            99 * Math.pow(Math.abs(x - 300) / 300, 1.5) +
-            Math.sin(i / 4) * 5;
-        const h = 12 + ((i * 47) % 37) * (Math.abs(x - 300) / 220);
-        return (
-          <path
-            key={i}
-            fill="#101528"
-            transform={`translate(${x} ${y}) scale(${h / 60})`}
-            d="M0 -60L-8 -34H-5L-12 -20H-8L-16 0H16L8 -20H12L5 -34H8Z"
-          />
-        );
-      })}
-      <path fill="#101528" d="M0 384Q160 480 300 485Q450 475 600 383V530H0Z" />
-    </svg>
+    </div>
   );
 }
 
 function Orb({ phase }) {
   return (
     <div className={"orb " + phase} aria-hidden="true">
-      <div className="signal">
-        {phase === "recovered" ? (
-          <Check size={42} />
-        ) : (
-          [8, 18, 32, 15, 45, 27, 13, 21, 8].map((h, i) => (
-            <i key={i} style={{ height: h, animationDelay: -i * 0.17 + "s" }} />
-          ))
-        )}
+      <Waveform />
+      <div className="dial">
+        <div className="signal">
+          {phase === "recovered" ? (
+            <Check size={42} />
+          ) : (
+            [8, 18, 32, 15, 45, 27, 13, 21, 8].map((h, i) => (
+              <i
+                key={i}
+                style={{ height: h, animationDelay: -i * 0.17 + "s" }}
+              />
+            ))
+          )}
+        </div>
       </div>
+      <Waveform />
     </div>
   );
 }
 
-function Health({ services }) {
+function Health({ services, monitors, onMonitorAction, disabled }) {
   const list = services || [];
+  const dynamicById = Object.fromEntries(
+    (monitors || []).map((m) => [m.id, m]),
+  );
   const healthy = list.filter((s) => s.status === "healthy").length;
   const critical = list.some((s) => s.status === "critical");
   const tone = !list.length
@@ -167,6 +136,14 @@ function Health({ services }) {
       : critical
         ? "block"
         : "confirm";
+  const kindIcon = (s, meta) => {
+    if (meta?.kind === "http") return Globe;
+    if (meta?.kind === "tcp") return Plug;
+    if (meta?.kind === "metric")
+      return meta.target === "disk_percent" ? HardDrive : Cpu;
+    if (meta?.kind === "systemd") return Server;
+    return icons[s.id] || Server;
+  };
   return (
     <section className="panel health">
       <div className="heading">
@@ -176,21 +153,116 @@ function Health({ services }) {
           {list.length ? `${healthy}/${list.length} healthy` : "Waiting"}
         </span>
       </div>
-      <div className={"services" + (list.length === 1 ? " single" : "")}>
+      <div
+        className={
+          "services" + (onMonitorAction || list.length === 1 ? " single" : "")
+        }
+      >
         {list.map((s) => {
-          const Icon = icons[s.id] || Server;
+          const meta = dynamicById[s.id];
+          const Icon = kindIcon(s, meta);
           return (
-            <div key={s.id} className={"service " + s.status} title={s.detail}>
-              <Icon />
-              <div>
+            <div
+              key={s.id}
+              className={"service " + s.status}
+              title={
+                meta
+                  ? `${meta.kind}: ${meta.target} (${meta.interval}s)`
+                  : s.detail
+              }
+            >
+              <span className="service-icon">
+                <Icon />
+              </span>
+              <div className="service-meta">
                 <strong>{s.name}</strong>
-                <small>{statusLabel(s)}</small>
+                <small>
+                  <b className="dot" />
+                  {onMonitorAction && s.detail && !meta?.paused && (
+                    <span className="sr-only">{s.status} · </span>
+                  )}
+                  {meta?.paused
+                    ? "Paused"
+                    : (onMonitorAction && s.detail) || statusLabel(s)}
+                </small>
+                {meta && (
+                  <code className="target">
+                    {[
+                      meta.kind?.toUpperCase(),
+                      meta.interval && `${meta.interval}s`,
+                      meta.target !== s.name && meta.target,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </code>
+                )}
               </div>
-              <b className="dot ml-auto" />
+              {meta && onMonitorAction && (
+                <div className="service-actions ml-auto">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={disabled}
+                    aria-label={
+                      meta.paused ? `Resume ${meta.name}` : `Pause ${meta.name}`
+                    }
+                    onClick={() =>
+                      onMonitorAction(meta.id, meta.paused ? "resume" : "pause")
+                    }
+                  >
+                    {meta.paused ? <Play /> : <Pause />}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn remove"
+                    disabled={disabled}
+                    aria-label={`Remove ${meta.name}`}
+                    onClick={() => onMonitorAction(meta.id, "remove")}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}
       </div>
+    </section>
+  );
+}
+
+function MonitorPromptBar({ onPrompt, disabled, reply }) {
+  const [prompt, setPrompt] = useState("");
+  async function submit(e) {
+    e.preventDefault();
+    const text = prompt.trim();
+    if (!text) return;
+    const ok = await onPrompt(text);
+    if (ok) setPrompt("");
+  }
+  return (
+    <section className="panel monitor-prompt">
+      <form onSubmit={submit}>
+        <Bot />
+        <input
+          disabled={disabled}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          maxLength={400}
+          aria-label="Ask Nightshift to watch, list, pause, or remove a check"
+          placeholder="Watch disk 90%…"
+          title="Try watch port 5432, list monitors, pause nginx, or remove nginx"
+        />
+        <button className="send" disabled={disabled || !prompt.trim()}>
+          <Send />
+          Apply
+        </button>
+      </form>
+      {reply && (
+        <p className="muted prompt-reply" role="status">
+          {reply}
+        </p>
+      )}
     </section>
   );
 }
@@ -218,7 +290,11 @@ function MonitorBar({ monitor }) {
           <PolicyIcon />
           {policyNames[monitor.policy] || monitor.policy}
         </span>
-        <span className={"chip " + (monitor.online ? "safe" : "block")}>
+        <span
+          className={
+            "chip " + (waiting ? "confirm" : monitor.online ? "safe" : "block")
+          }
+        >
           {monitor.online ? <Wifi /> : <WifiOff />}
           {waiting
             ? "Waiting for agent"
@@ -246,7 +322,7 @@ function MonitorBar({ monitor }) {
 function Gate({ room, send, disabled, now }) {
   const { decision: d, pending: p } = room;
   return (
-    <section className="panel">
+    <section className="panel gate">
       <div className="heading">
         <ShieldCheck />
         Safety gate{" "}
@@ -354,7 +430,8 @@ function App() {
     [busy, setBusy] = useState(false);
   const [error, warn] = useState(""),
     [input, setInput] = useState(""),
-    [muted, setMuted] = useState(false);
+    [muted, setMuted] = useState(false),
+    [promptReply, setPromptReply] = useState("");
   const [now, setNow] = useState(Date.now()),
     [audio, setAudio] = useState(false);
   const end = useRef(null),
@@ -450,6 +527,68 @@ function App() {
       setBusy(false);
     }
   }
+  async function sendMonitorPrompt(text) {
+    if (!online || busy) return false;
+    warn("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/monitors/prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, revision: room.revision }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok)
+        throw Error(
+          res.status === 409
+            ? "State changed. Check the latest update."
+            : data.detail || "Monitor request failed.",
+        );
+      setPromptReply(data.reply || "");
+      if (data.snapshot) setRoom(data.snapshot);
+      return true;
+    } catch (e) {
+      warn(e.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function monitorAction(id, action) {
+    if (!online || busy) return;
+    warn("");
+    setBusy(true);
+    try {
+      const url =
+        action === "remove"
+          ? `/api/monitors/${encodeURIComponent(id)}?revision=${encodeURIComponent(room.revision)}`
+          : `/api/monitors/${encodeURIComponent(id)}/${action}`;
+      const res = await fetch(url, {
+        method: action === "remove" ? "DELETE" : "POST",
+        headers:
+          action === "remove"
+            ? undefined
+            : { "Content-Type": "application/json" },
+        body:
+          action === "remove"
+            ? undefined
+            : JSON.stringify({ revision: room.revision }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok)
+        throw Error(
+          res.status === 409
+            ? "State changed. Check the latest update."
+            : data.detail || "Monitor action failed.",
+        );
+      setPromptReply(data.reply || "");
+      if (data.snapshot) setRoom(data.snapshot);
+    } catch (e) {
+      warn(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const clip = useVoice(room, send, warn, online, busy);
   if (!room) return <div className="connecting">Connecting to Nightshift…</div>;
   const disabled = !online || busy || clip.loading || clip.recording;
@@ -458,32 +597,41 @@ function App() {
   return (
     <div className="shell">
       <header>
-        <div className="brand">
-          <MoonStar />
-          Nightshift
+        <div className="toolbar">
+          <div className="brand">
+            <MoonStar />
+            Nightshift
+          </div>
+          <span className={"mode" + (liveMode ? " live" : "")}>
+            {liveMode ? <Radio /> : <Boxes />}
+            {liveMode ? "Live" : "Sandbox"}
+          </span>
+          <div className={"ml-auto connection " + (online ? "safe" : "block")}>
+            <b className="dot" />
+            {online ? "Connected" : "Reconnecting"}
+          </div>
+          {!liveMode && (
+            <button
+              className="reset"
+              disabled={disabled || phase === "standby"}
+              onClick={() => send("reset")}
+            >
+              <RotateCcw />
+              Reset
+            </button>
+          )}
         </div>
-        <span className={"mode" + (liveMode ? " live" : "")}>
-          {liveMode ? <Radio /> : <Boxes />}
-          {liveMode ? "Live" : "Sandbox"}
-        </span>
-        <div className={"ml-auto connection " + (online ? "safe" : "block")}>
-          <b className="dot" />
-          {online ? "Connected" : "Reconnecting"}
-        </div>
-        {!liveMode && (
-          <button
-            className="reset"
-            disabled={disabled || phase === "standby"}
-            onClick={() => send("reset")}
-          >
-            <RotateCcw />
-            Reset
-          </button>
-        )}
       </header>
       <main>
         {liveMode ? (
-          <MonitorBar monitor={monitor} />
+          <>
+            <MonitorBar monitor={monitor} />
+            <MonitorPromptBar
+              onPrompt={sendMonitorPrompt}
+              disabled={disabled}
+              reply={promptReply}
+            />
+          </>
         ) : (
           <div className="sim">
             <div>
@@ -508,7 +656,6 @@ function App() {
         )}
         <div className="gridwrap">
           <section className={"panel call " + phase}>
-            <Landscape />
             <div className="heading">
               <Headphones />
               Voice channel
@@ -658,6 +805,7 @@ function App() {
                     {clip.recording ? <Square /> : <Mic />}
                   </button>
                   <input
+                    aria-label="Call reply"
                     disabled={disabled}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
@@ -761,7 +909,12 @@ function App() {
             )}
           </section>
           <aside>
-            <Health services={room.services} />
+            <Health
+              services={room.services}
+              monitors={room.monitors}
+              onMonitorAction={liveMode ? monitorAction : null}
+              disabled={disabled}
+            />
             <Gate room={room} send={send} disabled={disabled} now={now} />
             <Audit audit={room.audit} />
           </aside>

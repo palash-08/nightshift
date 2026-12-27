@@ -30,16 +30,21 @@ const (
 
 // reportPayload matches the exact JSON contract posted to /api/agent/report.
 type reportPayload struct {
-	Healthy bool   `json:"healthy"`
-	Detail  string `json:"detail"`
-	Managed bool   `json:"managed"`
-	Stopped bool   `json:"stopped"`
-	BootID  string `json:"boot_id"`
+	Healthy       bool            `json:"healthy"`
+	Detail        string          `json:"detail"`
+	Managed       bool            `json:"managed"`
+	Stopped       bool            `json:"stopped"`
+	BootID        string          `json:"boot_id"`
+	BaseProbe     bool            `json:"base_probe"`
+	ConfigVersion int             `json:"config_version"`
+	Monitors      []monitorResult `json:"monitors"`
 }
 
 // reportResponse matches the exact JSON response returned by /api/agent/report.
 type reportResponse struct {
-	Action *string `json:"action"`
+	Action        *string        `json:"action"`
+	ConfigVersion int            `json:"config_version"`
+	Monitors      *[]monitorSpec `json:"monitors"`
 }
 
 type agentConfig struct {
@@ -48,6 +53,7 @@ type agentConfig struct {
 	Token         string
 	Interval      time.Duration
 	Managed       bool
+	BaseProbe     bool
 	BootID        string
 	HTTPTimeout   time.Duration
 }
@@ -57,6 +63,7 @@ type agent struct {
 	reportURL string
 	client    *http.Client
 	sup       *workerSupervisor
+	runner    *monitorRunner
 	stderr    io.Writer
 }
 
@@ -81,11 +88,13 @@ func newAgent(cfg agentConfig, sup *workerSupervisor, stderr io.Writer) *agent {
 		timeout = defaultHTTPTimeout
 	}
 	reportURL := strings.TrimRight(cfg.ControllerURL, "/") + "/api/agent/report"
+	client := newHTTPClient(timeout)
 	return &agent{
 		cfg:       cfg,
 		reportURL: reportURL,
-		client:    newHTTPClient(timeout),
+		client:    client,
 		sup:       sup,
+		runner:    newMonitorRunner(client),
 		stderr:    stderr,
 	}
 }
@@ -134,17 +143,25 @@ func (a *agent) probe(ctx context.Context) (bool, string) {
 }
 
 func (a *agent) buildReport(ctx context.Context) reportPayload {
-	healthy, detail := a.probe(ctx)
+	healthy := true
+	detail := "idle"
 	stopped := false
-	if a.cfg.Managed && a.sup != nil {
-		stopped = a.sup.Stopped()
+	if a.cfg.BaseProbe {
+		healthy, detail = a.probe(ctx)
+		if a.cfg.Managed && a.sup != nil {
+			stopped = a.sup.Stopped()
+		}
 	}
+	results := a.runner.runDue(ctx)
 	return reportPayload{
-		Healthy: healthy,
-		Detail:  detail,
-		Managed: a.cfg.Managed,
-		Stopped: stopped,
-		BootID:  a.cfg.BootID,
+		Healthy:       healthy,
+		Detail:        detail,
+		Managed:       a.cfg.Managed,
+		Stopped:       stopped,
+		BootID:        a.cfg.BootID,
+		BaseProbe:     a.cfg.BaseProbe,
+		ConfigVersion: a.runner.version(),
+		Monitors:      results,
 	}
 }
 
@@ -195,7 +212,13 @@ func parseReportResponse(data []byte) (*reportResponse, error) {
 }
 
 func (a *agent) handleAction(resp *reportResponse) {
-	if resp == nil || resp.Action == nil {
+	if resp == nil {
+		return
+	}
+	if resp.Monitors != nil {
+		a.runner.applyConfig(resp.ConfigVersion, *resp.Monitors)
+	}
+	if resp.Action == nil {
 		return
 	}
 	if *resp.Action != actionRestart {

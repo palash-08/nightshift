@@ -50,6 +50,15 @@ data class Service(
     val name: String,
     val status: String,
     val detail: String,
+    val id: String? = null,
+    val kind: String? = null,
+    val target: String? = null,
+    val paused: Boolean = false,
+)
+
+data class PromptResult(
+    val reply: String,
+    val snapshot: Room,
 )
 
 data class Approval(
@@ -149,6 +158,37 @@ class Controller(url: String, password: String) {
                 .toString()
                 .toByteArray(Charsets.UTF_8)
         return parseRoom(post("/api/events", JSON, body))
+    }
+
+    fun promptMonitor(room: Room, text: String): PromptResult {
+        val body =
+            JSONObject()
+                .put("text", text)
+                .put("revision", room.revision)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+        val json = JSONObject(post("/api/monitors/prompt", JSON, body))
+        return PromptResult(
+            reply = json.optString("reply", ""),
+            snapshot = parseRoom(json.getJSONObject("snapshot").toString()),
+        )
+    }
+
+    fun monitorAction(room: Room, id: String, action: String): PromptResult {
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val raw =
+            if (action == "remove") {
+                val rev = java.net.URLEncoder.encode(room.revision, "UTF-8")
+                execute(request("/api/monitors/$encoded?revision=$rev").delete().build()).toString(Charsets.UTF_8)
+            } else {
+                val body = JSONObject().put("revision", room.revision).toString().toByteArray(Charsets.UTF_8)
+                post("/api/monitors/$encoded/$action", JSON, body)
+            }
+        val json = JSONObject(raw)
+        return PromptResult(
+            reply = json.optString("reply", ""),
+            snapshot = parseRoom(json.getJSONObject("snapshot").toString()),
+        )
     }
 
     fun transcribe(audio: ByteArray): String {
@@ -271,11 +311,13 @@ class Controller(url: String, password: String) {
 
         internal fun parseRoom(raw: String): Room {
             val json = JSONObject(raw)
+            val dynamic = parseDynamicMonitors(json.optJSONArray("monitors"))
+            val services = parseServices(json.getJSONArray("services"), dynamic)
             return Room(
                 revision = json.getString("revision"),
                 phase = json.getString("phase"),
                 live = json.getBoolean("live"),
-                services = parseServices(json.getJSONArray("services")),
+                services = services,
                 pending = parsePending(json),
                 transcript = parseTranscript(json.getJSONArray("transcript")),
                 monitor = parseMonitor(json),
@@ -359,13 +401,30 @@ class Controller(url: String, password: String) {
             )
         }
 
-        private fun parseServices(array: JSONArray): List<Service> =
+        private fun parseDynamicMonitors(array: JSONArray?): Map<String, JSONObject> {
+            if (array == null) return emptyMap()
+            val map = linkedMapOf<String, JSONObject>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.stringOrNull("id") ?: continue
+                map[id] = item
+            }
+            return map
+        }
+
+        private fun parseServices(array: JSONArray, dynamic: Map<String, JSONObject>): List<Service> =
             (0 until array.length()).map { i ->
                 val item = array.getJSONObject(i)
+                val id = item.stringOrNull("id")
+                val meta = id?.let { dynamic[it] }
                 Service(
                     name = item.getString("name"),
                     status = item.getString("status"),
                     detail = item.getString("detail"),
+                    id = meta?.stringOrNull("id"),
+                    kind = meta?.stringOrNull("kind"),
+                    target = meta?.stringOrNull("target"),
+                    paused = meta?.optBoolean("paused", false) ?: false,
                 )
             }
 

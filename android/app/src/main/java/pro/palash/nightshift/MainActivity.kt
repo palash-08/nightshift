@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
     private var room by mutableStateOf<Room?>(null)
     private var busy by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
+    private var promptReply by mutableStateOf<String?>(null)
     private var offline by mutableStateOf(false)
     private var recording by mutableStateOf<Room?>(null)
     private var playback: Job? = null
@@ -53,7 +54,10 @@ class MainActivity : ComponentActivity() {
                 IncidentScreen(current, busy, offline, if (offline) "Connection lost. Reconnecting…" else error,
                     recording != null, { kind, value -> send(current, kind, value) },
                     { mic(current) }, ::stopAudio, ::play, ::disconnect,
-                    Shift.api != null, Shift.connected, ::toggleAlerts)
+                    Shift.api != null, Shift.connected, ::toggleAlerts,
+                    promptReply,
+                    { text -> runMonitorPrompt(current, text) },
+                    { id, action -> runMonitorAction(current, id, action) })
             }
         }
         lifecycleScope.launch {
@@ -218,6 +222,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun runMonitorPrompt(snapshot: Room, text: String) {
+        val api = client ?: return
+        if (busy || offline || snapshot.revision != room?.revision) return
+        busy = true
+        error = null
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { api.promptMonitor(snapshot, text) }
+                promptReply = res.reply.takeIf { it.isNotBlank() }
+                update(res.snapshot)
+            } catch (e: Exception) {
+                error = if (e.message == "HTTP 409") "State changed. Check the latest update."
+                else "Monitor request failed. Try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun runMonitorAction(snapshot: Room, id: String, action: String) {
+        val api = client ?: return
+        if (busy || offline || snapshot.revision != room?.revision) return
+        busy = true
+        error = null
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { api.monitorAction(snapshot, id, action) }
+                promptReply = res.reply.takeIf { it.isNotBlank() }
+                update(res.snapshot)
+            } catch (e: Exception) {
+                error = if (e.message == "HTTP 409") "State changed. Check the latest update."
+                else "Monitor action failed."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     private fun mic(snapshot: Room) {
         if (recording != null) return finishRecording()
         if (busy || offline || !snapshot.live || snapshot.phase != "active") return
@@ -286,6 +328,7 @@ class MainActivity : ComponentActivity() {
         room = null
         offline = false
         error = null
+        promptReply = null
     }
 
     override fun onDestroy() {

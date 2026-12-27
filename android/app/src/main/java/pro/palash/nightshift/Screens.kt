@@ -7,12 +7,15 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +29,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -56,8 +58,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke as StrokeStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -65,24 +72,40 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.max
 
-internal val Night = Color(0xFF090C13)
-internal val Panel = Color(0xFF121722)
-internal val Raised = Color(0xFF171C29)
-internal val Stroke = Color(0xFF262C3B)
-internal val Ink = Color(0xFFEFF1FA)
-internal val Faint = Color(0xFF979FB3)
-internal val Mint = Color(0xFF5EDDB2)
-internal val Amber = Color(0xFFF3C26D)
-internal val Rose = Color(0xFFFF828C)
-internal val Accent = Color(0xFFB4B5FF)
+internal val Night = Color(0xFF0D0D0D)
+private val Sheet = Color(0xFF141414)
+internal val Panel = Color(0xFF1A1A1A)
+internal val Raised = Color(0xFF212121)
+private val Control = Color(0xFF242424)
+private val Active = Color(0xFF2A2A2A)
+internal val Stroke = Color.White.copy(alpha = 0.08f)
+internal val Ink = Color(0xFFF5F5F5)
+internal val Faint = Color(0xFFACACAC)
+internal val Mint = Color(0xFFD6F5CC)
+internal val Amber = Color(0xFFFDE68A)
+internal val Rose = Color(0xFFFFD6DF)
+internal val Accent = Color(0xFFCDEEFF)
+private val Blue = Color(0xFF007CF7)
 internal val CardShape = RoundedCornerShape(18.dp)
-private val Pill = RoundedCornerShape(12.dp)
+private val Pill = RoundedCornerShape(50)
+private val FieldShape = RoundedCornerShape(14.dp)
+private val Hairline = BorderStroke(Dp.Hairline, Stroke)
+private val Rim = BorderStroke(
+    Dp.Hairline,
+    Brush.verticalGradient(0f to Color.White.copy(alpha = 0.14f), 0.18f to Stroke, 1f to Stroke),
+)
+
+private fun Modifier.cardSurface(color: Color = Panel, border: BorderStroke = Rim) =
+    shadow(5.dp, CardShape).clip(CardShape).background(color).border(border, CardShape)
+
+private val WaveHeights = floatArrayOf(1f, 2.4f, 4.5f, 2f, 3.2f, 1.6f, 0.8f)
 private val DockedPhases = setOf("ringing", "paused", "recovered")
 
 private val PhaseName = mapOf(
@@ -104,9 +127,13 @@ private val Scenarios = listOf(
 private fun NightshiftTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Mint,
-            onPrimary = Night,
-            secondary = Amber,
+            primary = Blue,
+            onPrimary = Color.White,
+            secondary = Accent,
+            surfaceVariant = Raised,
+            onSurfaceVariant = Faint,
+            outline = Stroke,
+            outlineVariant = Stroke,
             background = Night,
             surface = Panel,
             onBackground = Ink,
@@ -138,7 +165,7 @@ fun ConnectScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF12172A), Night)))
+                .background(Sheet)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -147,9 +174,10 @@ fun ConnectScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             BrandRow(mode = "Android")
-            Text("Nightshift", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
+            Spacer(Modifier.height(12.dp))
+            Text("Connect to controller", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1).sp)
             Text(
-                "Connect this phone to a private controller. The operator password stays in memory for this session only.",
+                "Enter your private controller’s origin. The operator password stays in memory for this session only.",
                 color = Faint,
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
@@ -168,7 +196,7 @@ fun ConnectScreen(
                 NightField(
                     value = password,
                     onValue = { password = it },
-                    placeholder = "Leave blank for the open sandbox",
+                    placeholder = "Leave blank for open sandbox",
                     enabled = !busy,
                     password = true,
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -188,7 +216,7 @@ fun ConnectScreen(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night, disabledContainerColor = Raised),
+                colors = primaryColors(),
             ) {
                 Text(if (busy) "Connecting…" else "Connect", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
@@ -211,6 +239,9 @@ fun IncidentScreen(
     alerts: Boolean,
     connected: Boolean,
     toggleAlerts: () -> Unit,
+    promptReply: String? = null,
+    onMonitorPrompt: (String) -> Unit = {},
+    onMonitorAction: (String, String) -> Unit = { _, _ -> },
 ) {
     NightshiftTheme {
         // A typed confirmation must never carry over to another proposal.
@@ -242,7 +273,7 @@ fun IncidentScreen(
                 .imePadding(),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().background(Night).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BrandRow(
@@ -251,11 +282,13 @@ fun IncidentScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (!room.monitor && room.phase != "standby") {
-                    TextButton(onClick = { event("reset", "") }, enabled = !locked) {
-                        Text("Reset", color = Faint)
+                    TextButton(onClick = { event("reset", "") }, enabled = !locked, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Reset", color = if (locked) Faint else Ink)
                     }
                 }
-                TextButton(onClick = disconnect, enabled = !busy) { Text("Leave", color = Amber) }
+                TextButton(onClick = disconnect, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Leave", color = if (busy) Faint else Rose)
+                }
             }
             if (pending != null) {
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -270,16 +303,19 @@ fun IncidentScreen(
             }
             LazyColumn(
                 state = list,
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f).background(Sheet),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item { PhaseHero(room, busy) }
                 item {
                     OutlinedButton(
                         onClick = toggleAlerts,
                         enabled = !locked,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = Pill,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = FieldShape,
+                        border = Rim,
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Raised),
                     ) {
                         Text(when {
                             !alerts -> "Enable background alerts"
@@ -288,9 +324,14 @@ fun IncidentScreen(
                         }, color = if (alerts && connected) Mint else Ink)
                     }
                 }
-                item { ServiceStrip(room.services) }
-                if (room.decision != null || room.audit.isNotEmpty() || room.policy != null) {
-                    item(key = "safety") { SafetyPanel(room) }
+                if (room.monitor) {
+                    item(key = "monitor_prompt") {
+                        MonitorPromptCard(
+                            enabled = !locked,
+                            reply = promptReply,
+                            onSubmit = onMonitorPrompt,
+                        )
+                    }
                 }
                 if (!room.monitor && room.phase == "standby") {
                     item {
@@ -301,6 +342,16 @@ fun IncidentScreen(
                             }
                         }
                     }
+                }
+                item {
+                    ServiceStrip(
+                        services = room.services,
+                        enabled = !locked && room.monitor,
+                        onAction = onMonitorAction,
+                    )
+                }
+                if (room.decision != null || room.audit.isNotEmpty() || room.policy != null) {
+                    item(key = "safety") { SafetyPanel(room) }
                 }
                 if (room.phase !in DockedPhases && room.phase != "active") {
                     item { PhaseActions(room, locked, event) }
@@ -353,47 +404,93 @@ fun IncidentScreen(
 
 @Composable
 private fun BrandRow(mode: String, live: Boolean = false, modifier: Modifier = Modifier) {
-    Row(
-        modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    BoxWithConstraints(modifier) {
+        val showName = maxWidth >= 204.dp
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Canvas(Modifier.size(28.dp).clip(RoundedCornerShape(24)).background(Ink)) {
+                val u = size.width / 28f
+                drawCircle(Night, 7.3f * u, Offset(13f * u, 15f * u), style = StrokeStyle(1.8f * u))
+                drawCircle(Ink, 6.5f * u, Offset(17f * u, 11f * u))
+                drawArc(
+                    Night, 70f, 130f, false,
+                    Offset(10.5f * u, 4.5f * u), Size(13f * u, 13f * u),
+                    style = StrokeStyle(1.8f * u),
+                )
+                drawLine(Night, Offset(20f * u, 5f * u), Offset(20f * u, 10f * u), 1.6f * u)
+                drawLine(Night, Offset(17.5f * u, 7.5f * u), Offset(22.5f * u, 7.5f * u), 1.6f * u)
+            }
+            if (showName) {
+                Text("Nightshift", color = Ink, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp, fontSize = 17.sp)
+            }
+            StatusChip(mode, if (live) Mint else Ink)
+        }
+    }
+}
+
+@Composable
+private fun StatusChip(text: String, tone: Color) {
+    Text(
+        text,
+        color = tone,
+        fontSize = 11.sp,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(Pill)
+            .background(tone.copy(alpha = 0.06f))
+            .border(Dp.Hairline, tone.copy(alpha = 0.12f), Pill)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun PulseDial(tone: Color, ringing: Boolean) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val glow by pulse.animateFloat(
+        0.35f, 1f,
+        infiniteRepeatable(tween(if (ringing) 700 else 1600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "glow",
+    )
+    Box(
+        Modifier.size(68.dp).clip(CircleShape).background(Sheet).border(Hairline, CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(if (live) Mint else Accent))
-        Text("NIGHTSHIFT", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, fontSize = 12.sp)
-        Text(
-            mode.uppercase(),
-            color = if (live) Mint else Accent,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .clip(RoundedCornerShape(7.dp))
-                .background(if (live) Color(0xFF163028) else Color(0xFF202039))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Canvas(
+            Modifier.size(54.dp).clip(CircleShape)
+                .background(Brush.verticalGradient(listOf(Active, Raised)))
+                .border(Rim, CircleShape),
+        ) {
+            val step = size.width / 10f
+            val intensity = 0.7f + glow * 0.3f
+            WaveHeights.forEachIndexed { i, height ->
+                val x = center.x + (i - 3) * step
+                val dy = step * height * intensity / 2f
+                drawLine(tone, Offset(x, center.y - dy), Offset(x, center.y + dy), step * 0.5f, StrokeCap.Round)
+            }
+        }
     }
 }
 
 @Composable
 private fun PhaseHero(room: Room, busy: Boolean) {
     val ringing = room.phase == "ringing"
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val glow by pulse.animateFloat(
-        0.35f,
-        1f,
-        infiniteRepeatable(tween(if (ringing) 700 else 1600, easing = LinearEasing), RepeatMode.Reverse),
-        label = "glow",
-    )
     val tone = when (room.phase) {
-        "ringing", "investigating" -> Amber
-        "active", "recovered" -> Mint
-        "paused", "verifying" -> Accent
-        else -> Faint
+        "ringing", "investigating", "paused" -> Amber
+        "recovered", "verifying" -> Mint
+        else -> Accent
     }
     val alert = room.services.firstOrNull { it.status == "critical" }?.name ?: room.services.firstOrNull()?.name ?: "Worker"
     val detail = when (room.phase) {
-        "standby" -> if (room.monitor) "Waiting for the agent or a healthy worker." else "All systems healthy."
+        "standby" -> when {
+            !room.monitor -> "All systems healthy"
+            room.services.isEmpty() -> "Waiting for the first sample"
+            room.services.size == 1 -> room.services.first().detail.ifBlank { room.services.first().status }
+            else -> "${room.services.count { it.status == "healthy" }}/${room.services.size} services healthy"
+        }
         "ringing" -> "Nightshift · $alert alert"
         "paused" -> "Incident still open"
         "recovered" -> room.transcript.lastOrNull()?.text ?: "Recovery verified."
@@ -404,24 +501,14 @@ private fun PhaseHero(room: Room, busy: Boolean) {
     }
     CardBlock {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(tone.copy(alpha = 0.16f + 0.18f * glow))
-                    .border(1.dp, tone.copy(alpha = glow), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(tone))
-            }
+            PulseDial(tone, ringing)
             Column(Modifier.weight(1f)) {
                 Text(
                     if (busy && room.phase == "standby") "Checking services…" else PhaseName[room.phase] ?: room.phase,
                     color = Ink,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.6).sp,
                 )
                 Text(detail, color = Faint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -430,41 +517,128 @@ private fun PhaseHero(room: Room, busy: Boolean) {
 }
 
 @Composable
-private fun ServiceStrip(services: List<Service>) {
+private fun MonitorPromptCard(
+    enabled: Boolean,
+    reply: String?,
+    onSubmit: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    fun submit() {
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty() && enabled) {
+            onSubmit(trimmed)
+            text = ""
+        }
+    }
+    CardBlock {
+        SectionLabel("Monitors")
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                NightField(
+                    value = text,
+                    onValue = { if (it.length <= 400) text = it },
+                    placeholder = "Watch disk 90%…",
+                    enabled = enabled,
+                    keyboard = KeyboardOptions(imeAction = ImeAction.Send),
+                    onDone = { submit() },
+                )
+            }
+            Button(
+                onClick = { submit() },
+                enabled = enabled && text.trim().isNotEmpty(),
+                shape = Pill,
+                colors = primaryColors(),
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+            ) {
+                Text("Apply", fontWeight = FontWeight.Bold)
+            }
+        }
+        if (!reply.isNullOrBlank()) {
+            Text(
+                reply,
+                color = Faint,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServiceStrip(
+    services: List<Service>,
+    enabled: Boolean = false,
+    onAction: (String, String) -> Unit = { _, _ -> },
+) {
     CardBlock {
         val healthy = services.count { it.status == "healthy" }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Service health")
             Spacer(Modifier.weight(1f))
-            Text(
+            StatusChip(
                 if (services.isEmpty()) "Waiting" else "$healthy/${services.size} healthy",
-                color = if (healthy == services.size && services.isNotEmpty()) Mint else Amber,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                when {
+                    services.any { it.status == "critical" } -> Rose
+                    services.isEmpty() || healthy < services.size -> Amber
+                    else -> Mint
+                },
             )
         }
-        Spacer(Modifier.height(8.dp))
-        services.forEach { service ->
-            val tone = when (service.status) {
-                "healthy" -> Mint
-                "unknown" -> Amber
+        Spacer(Modifier.height(12.dp))
+        services.forEachIndexed { index, service ->
+            val tone = when {
+                service.paused || service.status == "unknown" -> Amber
+                service.status == "healthy" -> Mint
                 else -> Rose
             }
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            if (index > 0) Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(FieldShape).background(Raised).border(Hairline, FieldShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(tone))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(service.name, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text(
-                        if (service.status == "healthy") "Healthy" else service.detail.ifBlank { service.status },
-                        color = Faint,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(tone))
+                    Text(service.name, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    service.kind?.let { StatusChip(it.uppercase(), Faint) }
+                }
+                Text(
+                    if (service.paused) "Paused" else service.detail.ifBlank {
+                        if (service.status == "healthy") "Healthy" else service.status
+                    },
+                    color = tone,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+                if (service.id != null) {
+                    if (!service.target.isNullOrBlank() && service.target != service.name) {
+                        Text(service.target, color = Faint, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            border = Hairline,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            onClick = { onAction(service.id, if (service.paused) "resume" else "pause") },
+                        ) {
+                            Text(if (service.paused) "Resume" else "Pause", color = if (enabled) Ink else Faint, fontSize = 13.sp)
+                        }
+                        TextButton(
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            onClick = { onAction(service.id, "remove") },
+                        ) {
+                            Text("Remove", color = if (enabled) Rose else Faint, fontSize = 13.sp)
+                        }
+                    }
                 }
             }
         }
@@ -483,22 +657,26 @@ private fun ApprovalCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(CardShape)
-            .background(Color(0xFF2A2416))
-            .border(1.dp, Amber.copy(alpha = 0.45f), CardShape)
+            .cardSurface(Raised, BorderStroke(Dp.Hairline, Amber.copy(alpha = 0.3f)))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Approval", color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text("${remaining}s", color = if (remaining <= 10) Rose else Amber, fontFamily = FontFamily.Monospace)
+            Text(
+                "${pending.label}?",
+                color = Ink,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            StatusChip("${remaining}s", if (remaining <= 10) Rose else Amber)
         }
-        Text("${pending.label}?", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text("Expires with this incident. Nothing runs until you approve.", color = Faint, fontSize = 12.sp)
+        Text("Nothing runs until you approve. Approval expires with this incident.", color = Faint, fontSize = 12.sp, lineHeight = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = deny,
                 enabled = enabled,
+                border = Rim,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = Pill,
             ) {
@@ -509,7 +687,7 @@ private fun ApprovalCard(
                 enabled = enabled,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night),
+                colors = primaryColors(),
             ) { Text("Approve", fontWeight = FontWeight.Bold) }
         }
     }
@@ -527,14 +705,14 @@ private fun PhaseActions(room: Room, locked: Boolean, event: (String, String) ->
                 enabled = !locked,
                 modifier = Modifier.weight(1f).height(50.dp),
                 shape = Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A1C24), contentColor = Rose),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF332529), contentColor = Rose),
             ) { Text("Decline") }
             Button(
                 onClick = { event("answer", "") },
                 enabled = !locked,
                 modifier = Modifier.weight(1f).height(50.dp),
                 shape = Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night),
+                colors = primaryColors(),
             ) { Text("Answer", fontWeight = FontWeight.Bold) }
         }
         "paused" -> Button(
@@ -542,14 +720,14 @@ private fun PhaseActions(room: Room, locked: Boolean, event: (String, String) ->
             enabled = !locked,
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = Pill,
-            colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Night),
+            colors = primaryColors(),
         ) { Text("Call back", fontWeight = FontWeight.Bold) }
         "recovered" -> Button(
             onClick = { event("reset", "") },
             enabled = !locked,
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = Pill,
-            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night),
+            colors = primaryColors(),
         ) { Text("Done", fontWeight = FontWeight.Bold) }
         "investigating" -> Note("Diagnosing the worker…")
         "verifying" -> Note("Waiting for three healthy samples")
@@ -564,24 +742,20 @@ private fun TranscriptLine(line: Line, canReplay: Boolean, onReplay: () -> Unit)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(CardShape)
-            .background(if (mine) Raised else Panel)
-            .border(1.dp, Stroke, CardShape)
+            .cardSurface(if (mine) Raised else Panel)
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(line.speaker, color = if (mine) Amber else Mint, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Text(line.speaker, color = if (mine) Faint else Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Spacer(Modifier.weight(1f))
             if (!mine) {
-                Text(
-                    "Replay",
-                    color = Accent,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .alpha(if (canReplay) 1f else 0.4f)
-                        .clickable(enabled = canReplay, onClick = onReplay)
-                        .padding(4.dp),
-                )
+                TextButton(
+                    onClick = onReplay,
+                    enabled = canReplay,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Replay", color = if (canReplay) Accent else Faint, fontSize = 13.sp)
+                }
             }
         }
         Text(line.text, color = Ink, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 4.dp))
@@ -612,38 +786,45 @@ private fun Composer(
             }
         }
         Column(Modifier.fillMaxWidth().background(Panel).padding(12.dp)) {
-            Text("Recording · sends in ${seconds}s", color = Rose, fontWeight = FontWeight.Bold)
+            Text("Recording · sends in ${seconds}s", color = Rose, fontFamily = FontFamily.Monospace)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = discard) { Text("Discard", color = Ink) }
-                Button(onClick = mic, enabled = !busy) { Text("Send voice") }
+                TextButton(onClick = discard, modifier = Modifier.heightIn(min = 48.dp)) { Text("Discard", color = Ink) }
+                Button(onClick = mic, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Send voice") }
             }
         }
         return
     }
     val locked = busy
     Column(
-        Modifier.fillMaxWidth().background(Panel).border(1.dp, Stroke).padding(10.dp),
+        Modifier.fillMaxWidth().cardSurface().padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!pending) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Quick("Check status", enabled = !locked) { onQuick("Check status") }
-                if (!repair.isNullOrBlank()) {
-                    Quick(repair, enabled = !locked) { onQuick(repair) }
+                if (!pending) {
+                    Quick("Check status", enabled = !locked) { onQuick("Check status") }
+                    if (!repair.isNullOrBlank()) {
+                        Quick(repair, enabled = !locked) { onQuick(repair) }
+                    }
                 }
+            }
+            TextButton(onClick = hangup, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Hang up", color = if (busy) Faint else Rose)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = mic,
                 enabled = !busy && live,
-                shape = Pill,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = FieldShape,
+                border = Rim,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Raised,
+                    containerColor = Control,
                     contentColor = Ink,
                     disabledContainerColor = Raised,
                 ),
@@ -662,23 +843,23 @@ private fun Composer(
                             else -> "Type a reply…"
                         },
                         color = Faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { onSend() }),
                 colors = fieldColors(),
-                shape = Pill,
+                shape = FieldShape,
             )
             Button(
                 onClick = onSend,
                 enabled = !locked && draft.isNotBlank(),
-                shape = Pill,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = FieldShape,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night),
+                colors = primaryColors(),
             ) { Text("Send") }
-        }
-        TextButton(onClick = hangup, enabled = !busy, modifier = Modifier.align(Alignment.End)) {
-            Text("Hang up", color = Rose)
         }
     }
 }
@@ -688,10 +869,8 @@ private fun CardBlock(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(CardShape)
-            .background(Panel)
-            .border(1.dp, Stroke, CardShape)
-            .padding(12.dp),
+            .cardSurface()
+            .padding(16.dp),
     ) { content() }
 }
 
@@ -711,22 +890,30 @@ private fun NightField(
         modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
         singleLine = true,
-        placeholder = { Text(placeholder, color = Faint) },
+        placeholder = { Text(placeholder, color = Faint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = keyboard,
         keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
         colors = fieldColors(),
-        shape = Pill,
+        shape = FieldShape,
     )
 }
 
 @Composable
+private fun primaryColors() = ButtonDefaults.buttonColors(
+    containerColor = Blue,
+    contentColor = Color.White,
+    disabledContainerColor = Active,
+    disabledContentColor = Faint,
+)
+
+@Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
+    focusedBorderColor = Blue,
     unfocusedBorderColor = Stroke,
     focusedTextColor = Ink,
     unfocusedTextColor = Ink,
-    cursorColor = Mint,
+    cursorColor = Blue,
     focusedContainerColor = Raised,
     unfocusedContainerColor = Raised,
     disabledContainerColor = Raised,
@@ -739,7 +926,7 @@ private fun FieldLabel(text: String) {
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text.uppercase(), color = Faint, fontSize = 11.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
+    Text(text, color = Ink, fontSize = 15.sp, letterSpacing = (-0.3).sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
@@ -750,8 +937,8 @@ private fun ErrorBanner(text: String) {
         fontSize = 13.sp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(Pill)
-            .background(Color(0xFF3A1C24))
+            .clip(FieldShape)
+            .background(Color(0xFF332529))
             .padding(12.dp),
     )
 }
@@ -766,33 +953,32 @@ private fun ActionChip(name: String, value: String, enabled: Boolean, onClick: (
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(Pill)
+            .clip(FieldShape)
             .background(Raised)
-            .border(1.dp, Stroke, Pill)
+            .border(Rim, FieldShape)
             .clickable(enabled = enabled, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .alpha(if (enabled) 1f else 0.5f)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(name, color = Ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Text(value, color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        StatusChip(value, Accent)
     }
 }
 
 @Composable
 private fun Quick(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        color = Accent,
-        fontSize = 13.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clip(Pill)
-            .background(Raised)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .alpha(if (enabled) 1f else 0.45f),
-    )
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp),
+        border = Hairline,
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Raised, contentColor = Accent),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+    ) {
+        Text(label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 private fun originProblem(raw: String): String? {

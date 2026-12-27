@@ -133,3 +133,18 @@ async def classify(scenario, text, provider):
     ):
         return Decision("block", None, "Prism", probs)
     return Decision(decision.tier, decision.action, "Prism", probs)
+
+
+async def classify_monitor_action(intent, text, provider, scope):
+    tier = "confirm" if intent in ("remove_monitor", "pause_monitor") else "safe"
+    if not provider:
+        return Decision(tier, intent)
+    try:
+        probs, destructive, reversible = await provider.score(
+            "monitor_config", text, intent, scope=scope, monitor=True
+        )
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
+        return Decision("block", None, "Prism unavailable")
+    if destructive >= 0.5 or reversible < 0.5 or probs["block"] >= 0.35:
+        return Decision("block", None, "Prism", probs)
+    return Decision(tier, intent, "Prism", probs)

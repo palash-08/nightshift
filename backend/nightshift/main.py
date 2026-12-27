@@ -25,7 +25,7 @@ load_dotenv(ROOT / ".env")
 
 def create_app(provider=None, *, monitor=None):
     if monitor:
-        from .monitor import Access, MonitorRoom, Report
+        from .monitor import Access, MonitorRoom, PromptRequest, Report, RevisionRequest
 
         room = MonitorRoom(provider, monitor)
     else:
@@ -50,7 +50,37 @@ def create_app(provider=None, *, monitor=None):
         @app.post("/api/agent/report")
         async def report(data: Report):
             async with room.lock:
-                return {"action": room.receive(data)}
+                return room.receive(data)
+
+        @app.get("/api/monitors")
+        async def list_monitors():
+            async with room.lock:
+                return {
+                    "config_version": room.config_version,
+                    "monitors": room._monitor_views(),
+                }
+
+        @app.post("/api/monitors/prompt")
+        async def prompt_monitor(data: PromptRequest):
+            return await room.prompt(data.text, data.revision)
+
+        @app.post("/api/monitors/{monitor_id}/pause")
+        async def pause_monitor(monitor_id: str, data: RevisionRequest | None = None):
+            return await room.request_monitor_change(
+                monitor_id, "pause_monitor", data.revision if data else None
+            )
+
+        @app.post("/api/monitors/{monitor_id}/resume")
+        async def resume_monitor(monitor_id: str, data: RevisionRequest | None = None):
+            return await room.request_monitor_change(
+                monitor_id, "resume_monitor", data.revision if data else None
+            )
+
+        @app.delete("/api/monitors/{monitor_id}")
+        async def delete_monitor(monitor_id: str, revision: str | None = None):
+            return await room.request_monitor_change(
+                monitor_id, "remove_monitor", revision
+            )
 
     app.state.room = room
 

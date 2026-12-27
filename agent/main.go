@@ -32,6 +32,7 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 	controllerURL := fs.String("controller", defaultControllerURL, "Nightshift controller base URL")
 	interval := fs.Duration("interval", defaultInterval, "Probe and report interval")
 	demo := fs.Bool("demo", false, "Supervise a disposable demo HTTP worker on 127.0.0.1:18990")
+	dynamicOnly := fs.Bool("dynamic", false, "Run only controller-synced dynamic monitors (no base -url probe)")
 	demoWorker := fs.Bool("demo-worker", false, "Internal mode: run the disposable demo HTTP worker on 127.0.0.1:18990")
 
 	if err := fs.Parse(args); err != nil {
@@ -67,13 +68,20 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 		return 1
 	}
 
+	if *demo && *dynamicOnly {
+		fmt.Fprintln(stderr, "-demo and -dynamic cannot be combined")
+		return 2
+	}
 	if *demo && *healthURL != defaultHealthURL {
 		fmt.Fprintln(stderr, "-demo only probes its own worker")
 		return 2
 	}
-	if err := validateHTTPURL(*healthURL); err != nil {
-		fmt.Fprintf(stderr, "invalid -url: %v\n", err)
-		return 2
+	baseProbe := !*dynamicOnly
+	if baseProbe {
+		if err := validateHTTPURL(*healthURL); err != nil {
+			fmt.Fprintf(stderr, "invalid -url: %v\n", err)
+			return 2
+		}
 	}
 	if err := validateHTTPURL(*controllerURL); err != nil {
 		fmt.Fprintf(stderr, "invalid -controller: %v\n", err)
@@ -112,6 +120,7 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 		Token:         token,
 		Interval:      *interval,
 		Managed:       *demo,
+		BaseProbe:     baseProbe,
 		BootID:        bootID,
 	}
 

@@ -1,10 +1,10 @@
 # Private HTTP monitoring
 
-Use a separate controller process for one Go agent and one HTTP endpoint. Existing services are always read-only; only a managed child worker started by the agent can be restarted.
+Use a separate controller process for one Go agent. Existing services are always read-only; only a managed child worker started with `-demo` can be restarted.
 
 ## Setup
 
-From the repo root, follow the [Python and frontend setup](../README.md#quick-start), then install Go 1.22+ on Linux. To enable diagnosis and recovery, set `SARVAM_API_KEY` in the controller's private `.env`. Without it you can still monitor and receive browser alerts.
+From the repo root, follow the [Python and frontend setup](../README.md#quick-start), then install Go 1.22+ on Linux. To enable diagnosis, Prism gating, and natural-language monitor management, set `SARVAM_API_KEY` in the controller's private `.env`. Without a key, basic regex parsing and local rules still work.
 
 Run these commands in one Bash shell. Keep the generated operator password private.
 
@@ -19,11 +19,20 @@ NIGHTSHIFT_MONITOR=1 NIGHTSHIFT_POLICY=assisted \
 NIGHTSHIFT_OPERATOR_PASSWORD="$operator_password" \
 .venv/bin/uvicorn nightshift.main:app --app-dir backend --host 127.0.0.1 --port 8100 &
 controller_pid=$!
-./agent/nightshift-agent -url http://127.0.0.1:YOUR_PORT/health -controller http://127.0.0.1:8100 &
+./agent/nightshift-agent -dynamic -controller http://127.0.0.1:8100 &
 agent_pid=$!
 ```
 
 Open [the private console](http://127.0.0.1:8100) with username `nightshift` and the printed password. Select **Enable ringtone** and keep the tab open.
+
+Use the monitor prompt bar (even while on standby) to manage checks dynamically:
+
+- `watch disk usage and alert if it hits 90 percent`
+- `alert me if memory hits 95 percent` or `alert me if cpu hits 95 percent`
+- `monitor nginx service`
+- `watch https://example.com/health every 10s` or `watch tcp 127.0.0.1:5432`
+- `what are you watching right now?`
+- `pause the disk monitor`, `resume the disk monitor`, or `remove the memory monitor`
 
 When finished, stop these two processes:
 
@@ -34,9 +43,21 @@ unset NIGHTSHIFT_AGENT_TOKEN operator_password
 
 Keep the controller outside the monitored host's failure domain. Use a private HTTPS endpoint for remote clients and agents. Basic auth and bearer tokens require protected transport. Use distinct secrets of at least 16 ASCII characters and keep the Sarvam key and operator password off the agent.
 
+## Dynamic monitor API & safety
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/monitors` | Lists configured monitors, live states, and `config_version`. |
+| `POST /api/monitors/prompt` | Parses natural-language intent via DeepSeek V4.1 Flash (or offline fallback), validates the spec, and runs Prism. |
+| `POST /api/monitors/{id}/pause` | Creates a 45-second pending approval to pause the monitor. |
+| `POST /api/monitors/{id}/resume` | Resumes a paused monitor immediately. |
+| `DELETE /api/monitors/{id}` | Creates a 45-second pending approval to remove the monitor. |
+
+Guardrails: max `25` monitors per host, minimum interval `5s`, no arbitrary shell commands, no redirects/userinfo in URLs, and cloud metadata endpoints blocked. Adding or resuming a read-only monitor applies immediately after validation and Prism approval; pausing or removing always requires a single-use 45-second operator approval.
+
 ## Response policy
 
-The agent reports every three seconds. Two consecutive failures start diagnosis. A 15-second heartbeat gap after connection raises an unknown-health alert and cancels pending actions. Running a single controller process is required. Do not share its database across different targets.
+The agent reports every three seconds and syncs monitor config only when `config_version` changes. Two consecutive failures (three for CPU) open an incident; three healthy samples close it. A 15-second heartbeat gap after connection raises an unknown-health alert and cancels pending actions. Running a single controller process is required. Do not share its database across different targets.
 
 | NIGHTSHIFT_POLICY | Stopped managed worker |
 | --- | --- |
@@ -46,6 +67,6 @@ The agent reports every three seconds. Two consecutive failures start diagnosis.
 
 Autonomous mode pre-authorizes only an exited, unreachable managed child. DeepSeek V4.1 Flash 1214 must recommend that repair with confidence of at least 0.8. Prism must pass the local safety gate and assign at least 0.7 to the confirm tier. These are prototype thresholds. The controller checks a fresh matching report before sending a restart. No model can supply a shell command.
 
-There is one restart attempt per incident and a 15-minute cooldown on automatic restarts. If the service stays down after the attempt, Nightshift rings for manual investigation. Read-only questions can use up to 12 recent messages for context. The controller sends sanitized health facts and conversational input to Sarvam. Probe response bodies stay off the controller.
+There is one restart attempt per incident and a 15-minute cooldown on automatic restarts. If the service stays down after the attempt, Nightshift rings for manual investigation. Read-only questions can use up to 12 recent messages for context. The controller sends sanitized health facts (including up to `2 KB` of `journalctl` output on a systemd failure transition) and conversational input to Sarvam. Probe response bodies stay off the controller.
 
-The SQLite file (`NIGHTSHIFT_DB`, default `nightshift.sqlite3`) stores incident timing, attempts and activity including operator requests. Protect it as private data. The console shows the latest 40 events. A controller restart drops approvals and escalates unfinished incidents instead of replaying queued actions. The browser must be connected for calls. There is no background phone delivery or independent controller watchdog yet.
+The SQLite file (`NIGHTSHIFT_DB`, default `nightshift.sqlite3`) stores monitors, incidents, an event outbox, attempts, and activity (capped at `500` rows). Protect it as private data. The console shows the latest 40 events. A controller restart drops approvals and escalates unfinished incidents instead of replaying queued actions.
