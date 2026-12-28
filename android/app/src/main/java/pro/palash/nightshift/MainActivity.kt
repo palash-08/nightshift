@@ -37,8 +37,13 @@ class MainActivity : ComponentActivity() {
     private var recording by mutableStateOf<Room?>(null)
     private var handsFree by mutableStateOf(false)
     private var hearing by mutableStateOf(false)
-    private var isSpeaking by mutableStateOf(false)
+    private var audioLine by mutableStateOf<String?>(null)
+    private val isSpeaking get() = audioLine != null && !preparing
+    private var permissionDenied by mutableStateOf(false)
+    private var heldClip by mutableStateOf<ByteArray?>(null)
     private var preparing by mutableStateOf(false)
+    private var replaying = false
+    private var transcribing by mutableStateOf(false)
     private var needsFullScreenAccess by mutableStateOf(false)
     private var channelWarning by mutableStateOf<String?>(null)
     private var playback: Job? = null
@@ -53,7 +58,8 @@ class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
         val requested = permissionRoom
         permissionRoom = null
-        if (!granted) error = "Microphone permission denied. Type your reply instead."
+        permissionDenied = !granted
+        if (!granted) error = "Allow microphone access in Permissions to use voice."
         else if (requested != null && canRecordAgainst(requested, room) && visible && !offline && !busy)
             startRecording(requested, requestHandsFree)
     }
@@ -83,14 +89,21 @@ class MainActivity : ComponentActivity() {
                 IncidentScreen(
                     current, busy, offline, if (offline) "Connection lost. Reconnecting…" else error,
                     recording != null, { kind, value -> send(current, kind, value) },
-                    { mic(current) }, ::stopAudio, { id -> session.muted = false; play(id) }, ::disconnect,
+                    { mic(current) }, { finishRecording() }, ::stopAudio, { id ->
+                        if (audioLine == id) stopSpeaking() else play(id, explicit = true)
+                    }, ::disconnect,
                     Shift.api != null, Shift.connected, ::toggleAlerts,
                     fullScreenSettings = if (needsFullScreenAccess) ::openFullScreenSettings else null,
                     channelWarning = channelWarning,
-                    handsFree = handsFree, voiceStatus = status, speaking = isSpeaking, muted = session.muted,
+                    handsFree = handsFree, voiceStatus = status, audioLine = audioLine, preparing = preparing,
+                    clipReady = heldClip != null, muted = session.muted,
+                    position = voice::playbackPosition, transcribing = transcribing,
+                    openPermissions = if (!permissionDenied) null else ({
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    }),
                     toggleHandsFree = { if (handsFree) disableHandsFree() else mic(current, true) },
                     toggleMute = {
-                        session.muted = !session.muted
+                        session.toggleMute()
                         if (session.muted) stopSpeaking()
                     },
                     stopSpeaking = ::stopSpeaking,
@@ -99,7 +112,7 @@ class MainActivity : ComponentActivity() {
                     onMonitorPrompt = { text, done ->
                         val pendingKind = if (current.pending != null) pendingReplyKind(text) else null
                         if (pendingKind != null) send(current, pendingKind, onDone = done)
-                        else request(current, speak = true, onDone = { done(it == null) }) { it.promptMonitor(current, text) }
+                        else request(current, speak = handsFree, onDone = { done(it == null) }) { it.promptMonitor(current, text) }
                     },
                     onMonitorAction = { id, action, seconds ->
                         request(current) { api ->
@@ -118,7 +131,7 @@ class MainActivity : ComponentActivity() {
                             it.addMonitor(spec.name, spec.kind, spec.target, spec.interval, spec.threshold, spec.mount)
                         }
                     },
-                    onDismissError = if (offline) null else ({ error = null }),
+                    onDismissError = if (offline) null else ({ error = null; permissionDenied = false }),
                 )
             }
             // Keep actions queued across unlock, rotation and slow foreground requests.
@@ -147,6 +160,7 @@ class MainActivity : ComponentActivity() {
         if (next === previous) return
         audioRoom = next
         if (next == null || previous?.phase != next.phase || previous.incidentId != next.incidentId ||
+            previous.serverEpoch != next.serverEpoch ||
             (previous.supportsVoice && !next.supportsVoice)) {
             stopAudio()
         } else if (recording?.let { !canRecordAgainst(it, next) } == true) {
@@ -154,7 +168,7 @@ class MainActivity : ComponentActivity() {
             stopAudio()
         } else if (previous.pending?.id != next.pending?.id) {
             pauseListening()
-            if (previous.pending != null) stopSpeaking(resumeListening = false)
+            stopSpeaking(resumeListening = false)
             listen()
         }
         if (next?.phase != "ringing") Shift.acknowledged = null
@@ -166,6 +180,10 @@ class MainActivity : ComponentActivity() {
         Shift.resumed = true
         needsFullScreenAccess = !notices.fullScreenAllowed()
         channelWarning = notices.channelWarning()
+        if (permissionDenied && hasMicPermission()) {
+            permissionDenied = false
+            error = null
+        }
         if ((handsFree || recording != null) && !hasMicPermission()) microphoneFailed()
     }
 
@@ -173,7 +191,7 @@ class MainActivity : ComponentActivity() {
         resumed = false
         Shift.resumed = false
         Shift.acknowledged = null
-        voice.stopRingtone()
+        stopAudio()
         Shift.render?.invoke()
         super.onPause()
     }
@@ -278,7 +296,8 @@ class MainActivity : ComponentActivity() {
 
     private fun send(snapshot: Room, kind: String, value: String = "", onDone: (Boolean) -> Unit = {}) {
         if (kind == "hangup" || kind == "reset") disableHandsFree()
-        request(snapshot, speak = true, onDone = { onDone(it == null) }) { api ->
+        request(snapshot, speak = snapshot.phase == "active" || kind == "answer" || handsFree,
+            onDone = { onDone(it == null) }) { api ->
             PromptResult("", api.event(snapshot, kind, value))
         }
     }
@@ -338,7 +357,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun canRecordAgainst(snapshot: Room, current: Room?): Boolean =
-        current != null && current.supportsVoice && current.phase == snapshot.phase &&
+        current != null && current.serverEpoch == snapshot.serverEpoch &&
+            current.supportsVoice && current.phase == snapshot.phase &&
             current.incidentId == snapshot.incidentId && current.pending?.id == snapshot.pending?.id &&
             (current.revision == snapshot.revision ||
                 (snapshot.phase == "standby" && snapshot.pending == null && snapshot.monitor))
@@ -346,8 +366,8 @@ class MainActivity : ComponentActivity() {
     private fun hasMicPermission() = checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED
 
     private fun mic(snapshot: Room, continuous: Boolean = false) {
-        if (recording != null) return finishRecording()
-        if (busy || offline || !snapshot.supportsVoice || !canRecordAgainst(snapshot, room)) return
+        if (recording != null) return
+        if (!resumed || busy || offline || !snapshot.supportsVoice || !canRecordAgainst(snapshot, room)) return
         if (hasMicPermission()) startRecording(snapshot, continuous)
         else {
             permissionRoom = snapshot
@@ -358,7 +378,9 @@ class MainActivity : ComponentActivity() {
 
     private fun startRecording(snapshot: Room, continuous: Boolean) {
         error = null
+        permissionDenied = false
         if (continuous) {
+            stopSpeaking(resumeListening = false)
             handsFree = true
             listen()
             return
@@ -372,7 +394,7 @@ class MainActivity : ComponentActivity() {
             try {
                 HandsFreeRecorder.microphone.withLock {
                     ensureActive()
-                    voice.start(::finishRecording, ::microphoneFailed)
+                    voice.start({ finishRecording(hold = true) }, ::microphoneFailed)
                     started = true
                 }
             } catch (e: CancellationException) {
@@ -396,8 +418,14 @@ class MainActivity : ComponentActivity() {
             else "Microphone permission denied. Type your reply instead."
     }
 
-    private fun finishRecording() {
+    private fun finishRecording(hold: Boolean = false) {
         val snapshot = recording ?: return
+        heldClip?.let { bytes ->
+            heldClip = null
+            recording = null
+            submitClip(snapshot, bytes, wav = false)
+            return
+        }
         if (startingRecording) {
             pendingStop = true
             return
@@ -411,6 +439,10 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (_: Exception) {
                 null
+            }
+            if (hold && bytes != null && bytes.isNotEmpty()) {
+                heldClip = bytes
+                return@launch
             }
             recording = null
             if (bytes == null || bytes.isEmpty()) error = "No audio captured. Try speaking longer."
@@ -427,7 +459,12 @@ class MainActivity : ComponentActivity() {
         }
         val generation = voiceGeneration
         request(current, speak = true) { api ->
-            val text = api.transcribe(bytes, wav).trim()
+            withContext(Dispatchers.Main.immediate) { transcribing = true }
+            val text = try {
+                api.transcribe(bytes, wav).trim()
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { transcribing = false }
+            }
             val latest = withContext(Dispatchers.Main.immediate) {
                 if (!visible || generation != voiceGeneration || client !== api || !hasMicPermission() ||
                     (wav && !handsFree)) {
@@ -444,14 +481,14 @@ class MainActivity : ComponentActivity() {
             val pendingKind = if (latest.pending != null) pendingReplyKind(text) else null
             when {
                 pendingKind != null -> PromptResult("", api.event(latest, pendingKind))
-                latest.phase == "standby" && latest.pending == null -> api.promptMonitor(latest, text)
+                latest.monitor && latest.phase != "active" -> api.promptMonitor(latest, text)
                 else -> PromptResult("", api.event(latest, "say", text))
             }
         }
     }
 
     private fun canListen(): Boolean = handsFree && !busy && visible && !offline && room?.supportsVoice == true &&
-        recording == null && !(room?.pending != null && (preparing || isSpeaking))
+        recording == null && !((room?.pending != null || replaying) && audioLine != null)
 
     private fun listen() {
         if (!canListen() || listener?.isActive == true) return
@@ -491,38 +528,47 @@ class MainActivity : ComponentActivity() {
         pauseListening()
     }
 
-    private fun play(id: String) {
+    private fun play(id: String, explicit: Boolean = false) {
         val api = client ?: return
-        if (!visible || session.muted || room?.live != true || recording != null || hearing) return
+        if (!resumed || (!explicit && session.muted) || room?.live != true || recording != null) return
+        if (explicit) {
+            error = null
+            pauseListening()
+        } else if (hearing) return
         stopSpeaking(resumeListening = false)
         if (room?.pending != null) pauseListening()
+        replaying = explicit
+        audioLine = id
         preparing = true
         playback = lifecycleScope.launch {
             val failed = {
                 preparing = false
-                isSpeaking = false
-                error = "Audio unavailable. Read the transcript below."
+                audioLine = null
+                error = "Couldn’t play this reply. Tap Listen to retry."
                 listen()
             }
             try {
-                val bytes = withContext(Dispatchers.IO) { api.speech(id) }
-                if (client !== api || api.isExpired) {
+                val bytes = api.speech(id)
+                if (client !== api || api.isExpired || !resumed) {
+                    audioLine = null
                     preparing = false
                     return@launch
                 }
                 voice.play(bytes, onStart = {
-                    isSpeaking = true
                     preparing = false
                     if (room?.pending != null) pauseListening()
                 }, onStop = {
                     preparing = false
-                    isSpeaking = false
+                    audioLine = null
                     if (!suppressListen) listen()
                 }, onError = failed)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (client === api && !api.isExpired) failed() else preparing = false
+                if (client === api && !api.isExpired) failed() else {
+                    audioLine = null
+                    preparing = false
+                }
             }
         }
     }
@@ -535,7 +581,7 @@ class MainActivity : ComponentActivity() {
             playback = null
             voice.stopPlayback()
             preparing = false
-            isSpeaking = false
+            audioLine = null
         } finally {
             suppressListen = prevSuppress
         }
@@ -543,7 +589,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAudio() {
-        permissionRoom = null
+        heldClip = null
         disableHandsFree()
         startingRecording = false
         pendingStop = false
@@ -556,11 +602,14 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        permissionRoom = null
         stopAudio()
         super.onStop()
     }
 
     private fun disconnect() {
+        permissionDenied = false
+        permissionRoom = null
         stopAudio()
         if (Shift.api != null) disableAlerts()
         session.disconnect()

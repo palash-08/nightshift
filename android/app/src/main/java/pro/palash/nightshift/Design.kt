@@ -157,6 +157,7 @@ internal fun Primary(
 }
 
 internal enum class Glyph(val path: String) {
+    Stop("M5 5h14v14H5ZM8 8h8v8H8ZM11 11h2v2h-2Z"),
     Mic("M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1 -6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"),
     Send("M12 20V4M5 11l7 -7 7 7"),
     Audio("M3 9h4l5 -4v14l-5 -4H3ZM16 9q3 3 0 6M19 5q7 7 0 14"),

@@ -3,6 +3,7 @@ package pro.palash.nightshift
 import android.net.Uri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -14,6 +15,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
@@ -77,8 +82,11 @@ fun ConnectScreen(
                 .padding(horizontal = 20.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Spacer(Modifier.height(20.dp))
-            BrandMark(size = 68.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BrandMark(size = 68.dp)
+                Spacer(Modifier.weight(1f))
+                Badge("v${BuildConfig.VERSION_NAME}", Lavender)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Nightshift", style = TextStyle(brush = Brush.horizontalGradient(listOf(Ink, Lavender, Cyan)),
                     fontSize = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.6).sp))
@@ -132,6 +140,7 @@ fun IncidentScreen(
     recording: Boolean,
     event: (String, String) -> Unit,
     mic: () -> Unit,
+    sendClip: () -> Unit,
     discard: () -> Unit,
     replay: (String) -> Unit,
     disconnect: () -> Unit,
@@ -142,7 +151,12 @@ fun IncidentScreen(
     channelWarning: String?,
     handsFree: Boolean,
     voiceStatus: String,
-    speaking: Boolean,
+    audioLine: String?,
+    preparing: Boolean,
+    clipReady: Boolean,
+    position: () -> Pair<Int, Int>?,
+    transcribing: Boolean,
+    openPermissions: (() -> Unit)?,
     muted: Boolean,
     toggleHandsFree: () -> Unit,
     toggleMute: () -> Unit,
@@ -158,7 +172,8 @@ fun IncidentScreen(
 ) {
     NightshiftTheme {
         var tab by rememberSaveable { mutableStateOf(AppTab.Chat) }
-        var draft by rememberSaveable { mutableStateOf("") }
+        val focus = LocalFocusManager.current
+        var draft by rememberSaveable(room.serverEpoch, room.incidentId, room.phase, room.pending?.id) { mutableStateOf("") }
         var previousPendingId by rememberSaveable { mutableStateOf<String?>(null) }
         var approvalChanged by rememberSaveable { mutableStateOf(false) }
         val pending = room.pending
@@ -171,7 +186,7 @@ fun IncidentScreen(
         val hasAlert = room.phase == "ringing"
 
         LaunchedEffect(recording) {
-            while (recording) {
+            while (recording && elapsed < CLIP_SECONDS) {
                 delay(1000)
                 elapsed += 1
             }
@@ -180,7 +195,6 @@ fun IncidentScreen(
             val prev = previousPendingId
             val next = pending?.id
             if (prev != null && next != null && prev != next) {
-                draft = ""
                 approvalChanged = true
             } else if (next == null) {
                 approvalChanged = false
@@ -191,14 +205,18 @@ fun IncidentScreen(
                 delay(250)
             }
         }
-        LaunchedEffect(room.transcript.lastOrNull()?.id, tab) {
+        val keyboard = WindowInsets.isImeVisible
+        LaunchedEffect(room.transcript.lastOrNull()?.id, tab, keyboard) {
             if (tab == AppTab.Chat && room.transcript.isNotEmpty()) {
                 delay(24)
                 list.animateScrollToItem(room.transcript.lastIndex)
             }
         }
         LaunchedEffect(hasAlert, room.incidentId, room.reminder?.id) {
-            if (hasAlert) tab = AppTab.Chat
+            if (hasAlert) {
+                focus.clearFocus()
+                tab = AppTab.Chat
+            }
         }
 
         var language by rememberSaveable { mutableStateOf(room.briefing?.lang ?: "en-IN") }
@@ -215,7 +233,6 @@ fun IncidentScreen(
                 onRinging()
             }
         }
-        val keyboard = WindowInsets.isImeVisible
         Column(
             Modifier.fillMaxSize().midnight().statusBarsPadding().navigationBarsPadding().imePadding(),
         ) {
@@ -230,8 +247,13 @@ fun IncidentScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         Dot(health, pulse = health == Mint)
                         Text(
-                            if (room.monitor) "Live" else "Sandbox",
-                            color = if (room.monitor) Mint else Lavender,
+                            when {
+                                offline -> "Offline"
+                                !room.monitor -> "Sandbox"
+                                !room.anyHostOnline -> "No hosts online"
+                                else -> "Live"
+                            },
+                            color = if (offline) Rose else if (room.monitor) health else Lavender,
                             fontSize = 11.sp, fontWeight = FontWeight.Medium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
@@ -249,19 +271,10 @@ fun IncidentScreen(
                 val alertTone = if (!alerts) Lavender else if (connected) Mint else Amber
                 Box(Modifier.heightIn(min = 48.dp).clip(Pill).clickable(!locked, onClick = toggleAlerts),
                     contentAlignment = Alignment.Center) {
-                    Badge(if (alerts) "Alerts on" else "Alerts off", alertTone)
+                    Badge(if (!alerts) "Alerts off" else if (connected) "Alerts on" else "Connecting…", alertTone)
                 }
                 IconButton(onClick = disconnect, enabled = !busy) {
                     Symbol(Glyph.Exit, Faint, description = "Leave controller")
-                }
-            }
-            if (speaking) {
-                Row(Modifier.align(Alignment.CenterHorizontally).clip(Pill).background(Indigo.copy(.23f))
-                    .border(1.dp, Periwinkle.copy(.56f), Pill).clickable(role = Role.Button, onClick = stopSpeaking)
-                    .heightIn(min = 48.dp).padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SpeakingWave()
-                    Text("Speaking · Tap to stop", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
             }
             if (!keyboard || tab != AppTab.Chat) {
@@ -280,6 +293,7 @@ fun IncidentScreen(
                             list = list,
                             locked = locked,
                             canReplay = canReplay,
+                            audioLine = audioLine,
                             event = event,
                             replay = replay,
                             language = language,
@@ -322,6 +336,11 @@ fun IncidentScreen(
                 }
             }
 
+            if (openPermissions != null && !offline) {
+                TextButton(onClick = openPermissions, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text("Open microphone settings", color = Cyan)
+                }
+            }
             if (pending != null) {
                 ApprovalBar(
                     pending = pending,
@@ -333,18 +352,28 @@ fun IncidentScreen(
                 )
             }
 
-            if (!recording && room.supportsVoice && (tab == AppTab.Chat || handsFree)) {
-                VoiceControls(handsFree, voiceStatus, muted, locked, toggleHandsFree, mic)
+            if (audioLine != null) key(audioLine) { PlaybackBar(preparing, position, stopSpeaking) }
+            if (transcribing) {
+                Caption("Transcribing voice message…", Cyan, modifier = Modifier.padding(horizontal = 18.dp))
+            }
+            if (!recording && room.supportsVoice && (handsFree || (tab == AppTab.Chat && !keyboard))) {
+                VoiceControls(handsFree, voiceStatus, muted, locked) {
+                    focus.clearFocus()
+                    toggleHandsFree()
+                }
             }
             if (recording) {
-                RecordingBar(elapsed = elapsed, mic = mic, discard = discard)
-            } else if (tab == AppTab.Chat && room.phase != "ringing") {
+                RecordingBar(elapsed, clipReady, sendClip, discard)
+            } else if (tab == AppTab.Chat && room.canChat) {
                 UnifiedComposer(
                     room = room,
                     draft = draft,
                     onDraft = { if (it.length <= 400) draft = it },
-                    busy = busy || offline,
                     locked = locked,
+                    mic = {
+                        focus.clearFocus()
+                        mic()
+                    },
                     onSend = {
                         val text = draft.trim()
                         if (text.isNotEmpty() && !locked) {
@@ -355,7 +384,6 @@ fun IncidentScreen(
                             }
                         }
                     },
-                    hangup = { if (!busy && !offline) event("hangup", "") },
                 )
             }
         }
@@ -396,7 +424,7 @@ private fun SegmentedTabs(current: AppTab, critical: Boolean, activity: Boolean,
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTab(
-    room: Room, list: LazyListState, locked: Boolean, canReplay: Boolean,
+    room: Room, list: LazyListState, locked: Boolean, canReplay: Boolean, audioLine: String?,
     event: (String, String) -> Unit, replay: (String) -> Unit,
     language: String, selectLanguage: (String) -> Unit, onBriefing: (String) -> Unit,
     onSuggestion: (String) -> Unit,
@@ -409,8 +437,8 @@ private fun ChatTab(
         PhaseBanner(room, locked, event)
         val standby = room.phase == "standby"
         val empty = room.transcript.isEmpty()
-        if (room.monitor && standby && !empty && !WindowInsets.isImeVisible) {
-            BriefingControls(language, selectLanguage, !locked && room.pending == null, onBriefing)
+        if (room.monitor && standby && !empty && room.pending == null && !WindowInsets.isImeVisible) {
+            BriefingControls(language, selectLanguage, !locked, onBriefing)
         }
         if (empty) {
             Column(
@@ -435,7 +463,7 @@ private fun ChatTab(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (room.monitor) {
+                    if (room.monitor && standby) {
                         LiveSuggestions.forEach { text ->
                             Choice(text, false, !locked) { onSuggestion(text) }
                         }
@@ -457,11 +485,11 @@ private fun ChatTab(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(room.transcript, key = { it.id }) { line ->
-                    ChatMessageRow(line, canReplay) { replay(line.id) }
+                    ChatMessageRow(line, canReplay, audioLine == line.id) { replay(line.id) }
                 }
             }
         }
-        if (room.phase == "active" && room.pending == null) {
+        if (room.phase == "active" && room.pending == null && !WindowInsets.isImeVisible) {
             val quickReplies = listOfNotNull("Check status", room.repair?.takeIf { it.isNotBlank() }).distinct()
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -602,7 +630,11 @@ private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> 
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (room.phase == "paused") {
+        if (room.phase == "active") {
+            TextButton(onClick = { event("hangup", "") }, enabled = !locked) {
+                Text("End call", color = if (locked) Faint else Rose)
+            }
+        } else if (room.phase == "paused") {
             Text(
                 "Call back",
                 color = Periwinkle,
@@ -629,7 +661,7 @@ private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> 
 }
 
 @Composable
-private fun ChatMessageRow(line: Line, canReplay: Boolean, onReplay: () -> Unit) {
+private fun ChatMessageRow(line: Line, canReplay: Boolean, playing: Boolean, onReplay: () -> Unit) {
     if (line.speaker == "You") {
         Box(Modifier.fillMaxWidth().padding(start = 42.dp), contentAlignment = Alignment.CenterEnd) {
             Text(line.text, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp,
@@ -645,9 +677,18 @@ private fun ChatMessageRow(line: Line, canReplay: Boolean, onReplay: () -> Unit)
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrandMark(24.dp)
                 Text(line.speaker, Modifier.weight(1f), color = Lavender, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                if (canReplay) IconButton(onClick = onReplay) { Symbol(Glyph.Audio, Cyan, description = "Replay audio") }
+                if ((canReplay || playing) && line.speaker == "Nightshift") {
+                    val tone = if (playing) Rose else Cyan
+                    TextButton(onClick = onReplay, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Symbol(if (playing) Glyph.Stop else Glyph.Audio, tone, 17.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (playing) "Stop" else "Listen", color = tone, fontSize = 13.sp)
+                    }
+                }
             }
-            Text(line.text, color = Ink, fontSize = 15.sp, lineHeight = 22.sp)
+            SelectionContainer {
+                Text(line.text, color = Ink, fontSize = 15.sp, lineHeight = 22.sp)
+            }
         }
     }
 }
@@ -711,120 +752,118 @@ private fun ApprovalBar(
 }
 
 @Composable
-private fun RecordingBar(elapsed: Int, mic: () -> Unit, discard: () -> Unit) {
+private fun RecordingBar(elapsed: Int, ready: Boolean, sendClip: () -> Unit, discard: () -> Unit) {
     Row(
         Modifier.padding(10.dp).fillMaxWidth().clip(GroupShape).background(Panel).background(Rose.copy(.13f))
             .border(1.dp, Rose.copy(.45f), GroupShape).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Dot(Rose, pulse = true)
+        Dot(if (ready) Mint else Rose, pulse = !ready)
         Column(Modifier.weight(1f)) {
-            Text("Recording", color = Rose, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Caption("${max(0, CLIP_SECONDS - elapsed)}s left", Ink, mono = true)
+            Text(if (ready) "Clip ready" else "Recording", color = if (ready) Mint else Rose, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Caption(if (ready) "${CLIP_SECONDS}s" else "${max(0, CLIP_SECONDS - elapsed)}s left", Ink, mono = true)
         }
         TextButton(onClick = discard) { Text("Discard", color = Ink) }
-        Primary("Send", true, onClick = mic)
+        Primary("Send", true, onClick = sendClip)
+    }
+}
+
+@Composable
+private fun PlaybackBar(preparing: Boolean, position: () -> Pair<Int, Int>?, stop: () -> Unit) {
+    var timing by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(preparing) {
+        while (!preparing) {
+            timing = position()
+            delay(300)
+        }
+    }
+    fun time(ms: Int) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
+    Row(
+        Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth()
+            .clip(FieldShape).background(Raised).border(1.dp, Periwinkle.copy(.4f), FieldShape)
+            .padding(start = 14.dp, end = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (preparing) CircularProgressIndicator(Modifier.size(20.dp), color = Cyan, strokeWidth = 2.dp)
+        else SpeakingWave()
+        Column(Modifier.weight(1f)) {
+            Text(if (preparing) "Loading audio…" else "Speaking", color = Ink,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            timing?.takeIf { it.second > 0 }?.let { (elapsed, total) ->
+                Caption("${time(elapsed)} / ${time(total)}", mono = true)
+            }
+        }
+        TextButton(onClick = stop, colors = ButtonDefaults.textButtonColors(contentColor = Rose)) {
+            Symbol(Glyph.Stop, Rose, 18.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("Stop", fontWeight = FontWeight.Bold)
+        }
     }
 }
 
 @Composable
 private fun VoiceControls(
-    enabled: Boolean, status: String, muted: Boolean, locked: Boolean,
-    toggle: () -> Unit, mic: () -> Unit,
+    enabled: Boolean, status: String, muted: Boolean, locked: Boolean, toggle: () -> Unit,
 ) {
-    val tone = when {
-        !enabled -> Lavender
-        status == "Hearing you…" -> Mint
-        else -> Cyan
-    }
-    Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).clip(Pill).background(tone.copy(if (enabled) .15f else .08f))
-            .border(1.dp, tone.copy(if (enabled) .5f else .25f), Pill)
+    val tone = if (enabled) Mint else Lavender
+    Row(
+        Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(Pill)
             .toggleable(enabled, enabled = enabled || !locked, role = Role.Switch, onValueChange = { toggle() })
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (enabled) Dot(tone, pulse = true) else Symbol(Glyph.Pulse, tone, 18.dp)
-            Text("Hands-free", color = tone, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(if (muted) "$status · Muted" else status, modifier = Modifier.weight(1f),
-                textAlign = TextAlign.End, color = if (muted) Amber else Faint, fontSize = 12.sp, lineHeight = 16.sp)
-        }
-        Row(Modifier.clip(Pill).background(Cyan.copy(.14f)).border(1.dp, Cyan.copy(.3f), Pill)
-            .clickable(enabled = !locked, role = Role.Button, onClick = mic).heightIn(min = 48.dp)
-            .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Symbol(Glyph.Mic, if (locked) Faint else Cyan, 20.dp)
-            Text("Mic", color = if (locked) Faint else Cyan, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (enabled) Dot(tone, pulse = true) else Symbol(Glyph.Pulse, tone, 18.dp)
+        Text("Hands-free", color = tone, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(if (muted) "Replies muted" else if (enabled) status else "",
+            color = if (muted) Amber else Faint, modifier = Modifier.weight(1f),
+            fontSize = 12.sp, textAlign = TextAlign.End)
+        Switch(checked = enabled, onCheckedChange = null, enabled = enabled || !locked)
     }
 }
 
 @Composable
 private fun UnifiedComposer(
-    room: Room,
-    draft: String,
-    onDraft: (String) -> Unit,
-    busy: Boolean,
-    locked: Boolean,
-    onSend: () -> Unit,
-    hangup: () -> Unit,
+    room: Room, draft: String, onDraft: (String) -> Unit, locked: Boolean,
+    mic: () -> Unit, onSend: () -> Unit,
 ) {
-    val active = room.phase == "active"
-    val canType = !locked && (active || room.monitor)
-    val canSend = canType && draft.trim().isNotEmpty()
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-
+    val canSend = !locked && draft.isNotBlank()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        if (draft.length >= 360) Caption("${draft.length} / 400 characters", Amber, mono = true)
+        if (!room.live) Caption("Voice is off on this controller. You can still type.", Amber,
+            modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
         Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Panel)
-                .border(1.dp, if (canType) Periwinkle.copy(.42f) else Stroke, RoundedCornerShape(24.dp))
-                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().clip(GroupShape).background(Panel)
+                .border(1.dp, if (locked) Stroke else Periwinkle.copy(.48f), GroupShape)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(Modifier.weight(1f).padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (draft.isEmpty()) {
-                    Text(
-                        when {
-                            room.pending != null && (active || room.monitor) -> "Confirm or cancel…"
-                            active -> "Ask or reply…"
-                            room.monitor -> "Ask or add a monitor…"
-                            else -> "Start a sandbox call to chat"
-                        },
-                        color = Faint,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BasicTextField(
-                    value = draft,
-                    onValueChange = onDraft,
-                    enabled = canType,
-                    singleLine = true,
-                    textStyle = TextStyle(color = Ink, fontSize = 15.sp),
-                    cursorBrush = SolidColor(Periwinkle),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            IconButton(onClick = mic, enabled = room.supportsVoice && !locked,
+                modifier = Modifier.size(48.dp).background(if (room.supportsVoice && !locked) Cyan else Chip, CircleShape)) {
+                Symbol(Glyph.Mic, if (room.supportsVoice && !locked) Night else Faint, 24.dp,
+                    if (room.supportsVoice) "Record voice message" else "Voice unavailable")
             }
-            if (active) {
-                TextButton(onClick = hangup, enabled = !busy, contentPadding = PaddingValues(4.dp),
-                    modifier = Modifier.background(if (busy) Chip else Rose.copy(.16f), Pill)) {
-                    Text("End", color = if (busy) Faint else Rose)
-                }
-            }
+            BasicTextField(
+                value = draft, onValueChange = onDraft, enabled = !locked,
+                maxLines = 3, textStyle = TextStyle(color = Ink, fontSize = 15.sp, lineHeight = 21.sp),
+                cursorBrush = SolidColor(Cyan),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Message Nightshift" },
+                decorationBox = { input ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) Text(when {
+                            room.pending != null -> "Confirm or cancel…"
+                            room.phase == "active" -> "Ask or reply…"
+                            else -> "Ask Nightshift…"
+                        }, color = Faint, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        input()
+                    }
+                },
+            )
             IconButton(onClick = onSend, enabled = canSend,
-                modifier = Modifier.background(if (canSend) Action else SolidColor(Chip), CircleShape)) {
-                Symbol(Glyph.Send, if (canSend) Color.White else Faint, 24.dp, "Send")
+                modifier = Modifier.size(48.dp).background(if (canSend) Action else SolidColor(Chip), CircleShape)) {
+                Symbol(Glyph.Send, if (canSend) Color.White else Faint, 23.dp, "Send message")
             }
         }
     }

@@ -66,11 +66,17 @@ private fun HostCard(host: HostStat) {
             }
             if (host.online) Badge("Online", Mint, pulse = true) else Badge("Offline", Rose)
         }
-        if (!host.online) host.lastSeenMs?.let { Caption("Last seen ${clockTime(it)}", Amber, mono = true) }
+        if (!host.online) {
+            Caption(host.lastSeenMs?.let { "Offline · Last seen ${clockTime(it)}" } ?: "Offline", Amber)
+            if (host.metricsAvailable) Caption("Last known readings")
+        }
         Gauge("CPU", host.cpuPct.takeIf { host.metricsAvailable }, Cyan, pressure = true)
         Gauge("RAM", host.memPct.takeIf { host.metricsAvailable }, Violet, pressure = true)
         Gauge("Disk", host.diskPct.takeIf { host.metricsAvailable }, Mint, pressure = true)
-        if (!host.metricsAvailable) return@CardPanel
+        if (!host.metricsAvailable) {
+            Caption(if (host.online) "Waiting for metrics" else "No recent readings")
+            return@CardPanel
+        }
         if (host.cpuPct == null) Caption("Waiting for metrics")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (host.memGb != null && host.totalGb != null) {
@@ -99,7 +105,7 @@ internal fun MonitorsTab(
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var pausing by rememberSaveable { mutableStateOf<String?>(null) }
-    val canChange = !locked && room.monitor && room.pending == null
+    val canChange = !locked && room.monitor && room.live && room.pending == null
     val active = room.services.filterNot { it.paused }
     val healthy = active.count { it.status == "healthy" }
     val pausingService = pausing?.let { key ->
@@ -108,8 +114,8 @@ internal fun MonitorsTab(
     LaunchedEffect(pausingService) {
         if (pausingService == null) pausing = null
     }
-    LaunchedEffect(room.pending != null, offline) {
-        if (room.pending != null || offline) {
+    LaunchedEffect(room.pending != null, offline, room.live) {
+        if (room.pending != null || offline || !room.live) {
             adding = false
             pausing = null
         }
@@ -128,7 +134,7 @@ internal fun MonitorsTab(
                         else -> "$healthy of ${active.size} healthy"
                     }, if (active.isNotEmpty() && healthy == active.size) Mint else Faint)
                 }
-                if (room.monitor) Primary("Add", canChange && room.live, icon = Glyph.Plus) { adding = true }
+                if (room.monitor) Primary("Add", canChange, icon = Glyph.Plus) { adding = true }
             }
         }
         if (room.monitor && !room.live) {
@@ -166,7 +172,9 @@ internal fun MonitorsTab(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(service.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Caption(service.detail.ifBlank { if (service.paused) "Paused" else service.status }, tone)
+                        if (service.paused) service.resumeAt?.let { Caption("Resumes at ${clockTime(it)}", Amber) }
                         if (incident) Caption("Active incident", Amber)
+                        else if (isProtected) Caption("Active incident on another host", Amber)
                         if (service.kind != null) {
                             Caption(listOfNotNull(service.kind.uppercase(), service.interval?.let { "${it}s" }).joinToString(" · "), mono = true)
                         }
@@ -176,12 +184,13 @@ internal fun MonitorsTab(
                 AnimatedVisibility(open) {
                     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
                         service.target?.let { Caption(it, mono = true) }
+                        if (room.hosts.size > 1) Caption("Changes to this check apply to all hosts.", Amber)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton(enabled = canChange && (!isProtected || service.paused), onClick = {
                                 if (service.paused) onAction(checkNotNull(id), "resume", 0) else pausing = key
-                            }) { Text(if (service.paused) "Resume" else "Pause", color = if (service.paused) Mint else if (isProtected) Faint else Amber) }
+                            }) { Text(if (service.paused) "Resume" else "Pause", color = if (!canChange || isProtected) Faint else if (service.paused) Mint else Amber) }
                             TextButton(enabled = canChange && !isProtected, onClick = { onAction(checkNotNull(id), "remove", 0) }) {
-                                Text("Remove", color = if (isProtected) Faint else Rose)
+                                Text("Remove", color = if (!canChange || isProtected) Faint else Rose)
                             }
                         }
                     }
@@ -203,7 +212,7 @@ internal fun MonitorsTab(
             onDismissRequest = { adding = false }, containerColor = Panel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
-            AddMonitorForm(canChange && room.live, onAdd) { adding = false }
+            AddMonitorForm(canChange, onAdd) { adding = false }
         }
     }
     if (pausing != null && pausingService != null) {
@@ -214,7 +223,8 @@ internal fun MonitorsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Heading("Pause ${pausingService.name}")
                 if (isProtected) Caption("Active incident", Amber)
-                else Caption("Choose a duration, then review the approval.")
+                else Caption(if (room.hosts.size > 1) "Pause this check on all hosts. Choose a duration to review."
+                    else "Choose a duration, then review the approval.")
                 listOf("Pause indefinitely" to 0, "Snooze 15m" to 900, "Snooze 1h" to 3600, "Snooze 4h" to 14400).forEach { (label, seconds) ->
                     val allowed = canChange && !isProtected && (seconds == 0 || room.durable?.enabled == true)
                     Row(Modifier.fillMaxWidth().clip(FieldShape).background(Raised).clickable(enabled = allowed) {
@@ -253,7 +263,7 @@ private fun AddMonitorForm(enabled: Boolean, onAdd: (NewMonitor, (String?) -> Un
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Heading("Add monitor")
-        Caption("Prism checks this request before the monitor is added.")
+        Caption("This check runs on every connected host after Prism approves it.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("HTTP", "TCP", "Metric", "Systemd").forEach { label ->
                 Choice(label, kind == label.lowercase(), enabled) { kind = label.lowercase(); failure = null }

@@ -12,9 +12,16 @@ internal class SessionHolder(app: Application) : AndroidViewModel(app) {
     var room by mutableStateOf(Shift.latest)
     var error by mutableStateOf(Shift.message)
     var offline by mutableStateOf(false)
-    var muted by mutableStateOf(false)
     var connecting by mutableStateOf(false)
     private val preferences = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+    var muted by mutableStateOf(preferences.getBoolean("muteReplies", false))
+        private set
+
+    fun toggleMute() {
+        muted = !muted
+        preferences.edit().putBoolean("muteReplies", muted).apply()
+    }
+
     val origin get() = preferences.getString("origin", "").orEmpty()
 
     init {

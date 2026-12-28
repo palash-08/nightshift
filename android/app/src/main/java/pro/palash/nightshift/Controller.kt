@@ -1,5 +1,8 @@
 package pro.palash.nightshift
 
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Credentials
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -97,7 +100,8 @@ data class Room(
     val snapshotSeq: Long = 0,
     val incidentId: String? = null,
 ) {
-    val supportsVoice get() = live && (phase == "active" || (phase == "standby" && monitor))
+    val canChat get() = phase == "active" || (monitor && phase != "ringing")
+    val supportsVoice get() = live && canChat
     fun olderThan(current: Room?) =
         snapshotSeq > 0 && serverEpoch == current?.serverEpoch && snapshotSeq < (current?.snapshotSeq ?: 0)
     val failingService get() = if (activeMonitorId != null) {
@@ -137,6 +141,7 @@ data class Service(
     val interval: Int? = null,
     val paused: Boolean = false,
     val hostId: String = "default",
+    val resumeAt: Long? = null,
 ) {
     val monitorKey get() = id?.let { "$hostId:$it" }
 }
@@ -340,7 +345,27 @@ class Controller(url: String, password: String, private val onExpired: (Controll
         return json.getString("text")
     }
 
-    fun speech(id: String): ByteArray = getBytes("/api/speech/$id")
+    // Stop cancels just this download, leaving the live socket and any pending action alone.
+    suspend fun speech(id: String): ByteArray = suspendCancellableCoroutine { result ->
+        check(!closed && !isExpired)
+        val call = client.newCall(request("/api/speech/$id").get().build())
+        result.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                result.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                result.resumeWith(runCatching {
+                    response.use {
+                        if (it.code == 401) expire()
+                        if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                        readBounded(it, maxAudioBytes)
+                    }
+                })
+            }
+        })
+    }
 
     fun close() {
         if (closed) return
@@ -365,8 +390,6 @@ class Controller(url: String, password: String, private val onExpired: (Controll
     }
 
     private fun get(path: String): String = execute(request(path).get().build()).toString(Charsets.UTF_8)
-
-    private fun getBytes(path: String): ByteArray = execute(request(path).get().build(), maxAudioBytes)
 
     private fun post(path: String, type: MediaType, body: ByteArray): String =
         execute(
@@ -404,17 +427,21 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                     }
                     throw IOException("HTTP ${response.code}")
                 }
-                val payload = response.body ?: throw IOException("Empty response")
-                // Bound the decoded stream even for chunked or compressed responses.
-                val source = payload.source()
-                if (payload.contentLength() > limit || source.request(limit + 1)) {
-                    throw IOException("Response too large")
-                }
-                return source.readByteArray()
+                return readBounded(response, limit)
             }
         } finally {
             outstanding.remove(call)
         }
+    }
+
+    private fun readBounded(response: Response, limit: Long): ByteArray {
+        val payload = response.body ?: throw IOException("Empty response")
+        // Bound the decoded stream even for chunked or compressed responses.
+        val source = payload.source()
+        if (payload.contentLength() > limit || source.request(limit + 1)) {
+            throw IOException("Response too large")
+        }
+        return source.readByteArray()
     }
 
     private class Watch {
@@ -703,6 +730,7 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                     interval = meta?.optInt("interval", 0)?.takeIf { it > 0 },
                     paused = meta?.optBoolean("paused", false) ?: false,
                     hostId = hostId,
+                    resumeAt = meta?.longOrNull("unpause_at"),
                 )
             }
 

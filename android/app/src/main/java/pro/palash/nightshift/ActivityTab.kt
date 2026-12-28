@@ -32,6 +32,12 @@ internal fun ActivityTab(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Heading("Activity", Modifier.weight(1f))
+                Caption("Nightshift ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", mono = true)
+            }
+        }
+        item {
             Row(
                 Modifier.fillMaxWidth().clip(GroupShape).background(Panel).border(Hairline, GroupShape)
                     .clickable(enabled = !locked, onClick = toggleAlerts).padding(16.dp),

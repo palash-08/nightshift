@@ -198,6 +198,11 @@ class Voice(context: Context) {
         }
     }
 
+    fun playbackPosition(): Pair<Int, Int>? {
+        val active = player ?: return null
+        return runCatching { active.currentPosition to active.duration }.getOrNull()
+    }
+
     fun stopPlayback() {
         val mp = player
         player = null
