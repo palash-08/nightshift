@@ -1,8 +1,8 @@
 <resources>
     <style name="Theme.Nightshift" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#070B16</item>
-        <item name="android:colorBackground">#070B16</item>
-        <item name="android:colorAccent">#818CF8</item>
+        <item name="android:windowBackground">#090E1C</item>
+        <item name="android:colorBackground">#090E1C</item>
+        <item name="android:colorAccent">#9EABFF</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

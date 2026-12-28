@@ -16,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
@@ -33,14 +35,16 @@ data class NewMonitor(
 
 internal fun clockTime(ms: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))
 
+private fun readingColor(percent: Double?, tone: Color, pressure: Boolean) = when {
+    percent == null -> Faint
+    pressure && percent >= 90 -> Rose
+    pressure && percent >= 75 -> Amber
+    else -> tone
+}
+
 @Composable
 internal fun Gauge(label: String, percent: Double?, tone: Color, pressure: Boolean = false) {
-    val color = when {
-        percent == null -> Faint
-        pressure && percent >= 90 -> Rose
-        pressure && percent >= 75 -> Amber
-        else -> tone
-    }
+    val color = readingColor(percent, tone, pressure)
     val fraction by animateFloatAsState(((percent ?: 0.0) / 100).toFloat().coerceIn(0f, 1f), label = label)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(label, Modifier.widthIn(min = if (pressure) 38.dp else 60.dp), color, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -48,7 +52,7 @@ internal fun Gauge(label: String, percent: Double?, tone: Color, pressure: Boole
             Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(Pill)
                 .background(Brush.horizontalGradient(listOf(color.copy(.58f), color))))
         }
-        Text(percent?.let { "${it.roundToInt()}%" } ?: "—", color = color, fontSize = 13.sp, fontFamily = Mono)
+        Text(if (pressure) percentText(percent) else percent?.let { "${it.roundToInt()}%" } ?: "—", color = color, fontSize = 13.sp, fontFamily = Mono)
     }
 }
 
@@ -96,6 +100,17 @@ private fun HostCard(host: HostStat) {
     }
 }
 
+internal enum class MonitorFilter(val label: String) {
+    All("Checks"), Review("Review"), Paused("Paused"), Hosts("Hosts");
+
+    fun matches(service: Service) = when (this) {
+        All -> true
+        Review -> !service.paused && service.status != "healthy"
+        Paused -> service.paused
+        Hosts -> false
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MonitorsTab(
@@ -103,9 +118,11 @@ internal fun MonitorsTab(
     onAdd: (NewMonitor, (String?) -> Unit) -> Unit, onGoToChat: () -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    var pausing by rememberSaveable { mutableStateOf<String?>(null) }
-    val canChange = !locked && room.monitor && room.live && room.pending == null
+    var adding by remember { mutableStateOf(false) }
+    var pausing by remember { mutableStateOf<String?>(null) }
+    var filter by rememberSaveable { mutableStateOf(MonitorFilter.All) }
+    val filtered = room.services.filter(filter::matches)
+    val canChange = !locked && room.monitor && room.live && room.pending == null && room.phase != "ringing"
     val active = room.services.filterNot { it.paused }
     val healthy = active.count { it.status == "healthy" }
     val pausingService = pausing?.let { key ->
@@ -114,8 +131,8 @@ internal fun MonitorsTab(
     LaunchedEffect(pausingService) {
         if (pausingService == null) pausing = null
     }
-    LaunchedEffect(room.pending != null, offline, room.live) {
-        if (room.pending != null || offline || !room.live) {
+    LaunchedEffect(room.pending != null, offline, room.live, room.phase) {
+        if (room.pending != null || offline || !room.live || room.phase == "ringing") {
             adding = false
             pausing = null
         }
@@ -127,20 +144,33 @@ internal fun MonitorsTab(
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Heading("Monitors · ${room.services.size}")
+                    Heading(if (filter == MonitorFilter.Hosts) "Fleet" else "Monitors")
                     Caption(when {
+                        offline -> "Last known state"
+                        filter == MonitorFilter.Hosts -> "${room.hosts.count { it.online }} of ${room.hosts.size} online"
                         room.monitor && !room.agentOnline -> room.agentDetail ?: "Waiting for agent"
                         active.isEmpty() -> "No active checks"
                         else -> "$healthy of ${active.size} healthy"
-                    }, if (active.isNotEmpty() && healthy == active.size) Mint else Faint)
+                    }, Faint)
                 }
                 if (room.monitor) Primary("Add", canChange, icon = Glyph.Plus) { adding = true }
             }
         }
-        if (room.monitor && !room.live) {
-            item { Caption("Prism requires SARVAM_API_KEY on controller", Amber) }
+        item {
+            FilterStrip(MonitorFilter.entries.map { category ->
+                category.label to if (category == MonitorFilter.Hosts) room.hosts.size else room.services.count(category::matches)
+            }, filter.ordinal) { filter = MonitorFilter.entries[it]; expanded = null }
         }
-        if (room.services.isEmpty()) {
+        if (room.monitor && !room.live) {
+            item { Caption("Set SARVAM_API_KEY on the controller to edit monitors.", Amber) }
+        }
+        if (filter == MonitorFilter.Hosts && room.hosts.isEmpty()) {
+            item { Caption(if (room.monitor) "Waiting for the first host to report." else "The sandbox has no connected hosts.") }
+        } else if (filter == MonitorFilter.Review && filtered.isEmpty()) {
+            item { Caption("No failing or unknown checks.", Mint) }
+        } else if (filter == MonitorFilter.Paused && filtered.isEmpty()) {
+            item { Caption("No paused checks. Tap a check to see pause options.") }
+        } else if (filter == MonitorFilter.All && filtered.isEmpty()) {
             item {
                 CardPanel {
                     Caption("Add a service, URL, port or host metric, or describe what to watch in Chat.")
@@ -148,7 +178,7 @@ internal fun MonitorsTab(
                 }
             }
         }
-        items(room.services, key = { "${it.hostId}:${it.id ?: it.name}" }) { service ->
+        items(filtered, key = { "${it.hostId}:${it.id ?: it.name}" }) { service ->
             val id = service.id
             val key = service.monitorKey
             val changeable = key != null && service.kind != null && room.monitor
@@ -164,19 +194,28 @@ internal fun MonitorsTab(
             Column(Modifier.fillMaxWidth().clip(FieldShape).background(Panel)
                 .border(1.dp, if (open || tone == Rose) tone.copy(.4f) else Stroke, FieldShape)) {
                 Row(
-                    Modifier.fillMaxWidth().then(if (changeable) Modifier.clickable { expanded = if (open) null else key } else Modifier)
+                    Modifier.fillMaxWidth().then(if (changeable) Modifier.semantics {
+                            stateDescription = if (open) "Expanded" else "Collapsed"
+                        }.clickable(onClickLabel = if (open) "Hide actions" else "Show actions") { expanded = if (open) null else key } else Modifier)
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Dot(tone)
+                    Box(Modifier.size(34.dp).clip(Pill).background(tone.copy(.12f)), contentAlignment = Alignment.Center) {
+                        Symbol(when {
+                            service.paused -> Glyph.Pause
+                            service.status == "healthy" -> Glyph.Check
+                            else -> Glyph.Pulse
+                        }, tone, 18.dp)
+                    }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(service.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Caption(service.detail.ifBlank { if (service.paused) "Paused" else service.status }, tone)
+                        Caption(if (service.paused) "Paused" else service.detail.ifBlank { service.status }, tone)
                         if (service.paused) service.resumeAt?.let { Caption("Resumes at ${clockTime(it)}", Amber) }
                         if (incident) Caption("Active incident", Amber)
                         else if (isProtected) Caption("Active incident on another host", Amber)
-                        if (service.kind != null) {
-                            Caption(listOfNotNull(service.kind.uppercase(), service.interval?.let { "${it}s" }).joinToString(" · "), mono = true)
+                        if (service.kind != null || room.hosts.size > 1) {
+                            Caption(listOfNotNull(service.hostId.takeIf { room.hosts.size > 1 },
+                                service.kind?.uppercase(), service.interval?.let { "Every ${it}s" }).joinToString(" · "))
                         }
                     }
                     if (changeable) Symbol(if (open) Glyph.Up else Glyph.Down, Faint)
@@ -197,8 +236,8 @@ internal fun MonitorsTab(
                 }
             }
         }
-        if (room.hosts.isNotEmpty()) {
-            item {
+        if (room.hosts.isNotEmpty() && (filter == MonitorFilter.All || filter == MonitorFilter.Hosts)) {
+            if (filter == MonitorFilter.All) item {
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Heading("Fleet", Modifier.weight(1f))
                     Caption("${room.hosts.count { it.online }} / ${room.hosts.size} online", mono = true)
@@ -212,7 +251,12 @@ internal fun MonitorsTab(
             onDismissRequest = { adding = false }, containerColor = Panel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
-            AddMonitorForm(canChange, onAdd) { adding = false }
+            AddMonitorForm(canChange, { spec, done ->
+                onAdd(spec) { result ->
+                    if (result == null) filter = MonitorFilter.All
+                    done(result)
+                }
+            }) { adding = false }
         }
     }
     if (pausing != null && pausingService != null) {
@@ -276,7 +320,7 @@ private fun AddMonitorForm(enabled: Boolean, onAdd: (NewMonitor, (String?) -> Un
             Caption("Start with a letter or digit; use letters, digits, spaces, or _.:/()%-.", Rose)
         }
         if (metricMode) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("CPU" to "cpu_percent", "RAM" to "memory_percent", "Disk" to "disk_percent").forEach { (label, key) ->
                     Choice(label, metric == key, enabled, when (key) {
                         "cpu_percent" -> Cyan
@@ -310,7 +354,7 @@ private fun AddMonitorForm(enabled: Boolean, onAdd: (NewMonitor, (String?) -> Un
                 ))
         }
         Caption("Check every")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(10, 30, 60).forEach { value ->
                 Choice("${value}s", interval == value, enabled, mono = true) { interval = value }
             }
@@ -324,3 +368,41 @@ private fun AddMonitorForm(enabled: Boolean, onAdd: (NewMonitor, (String?) -> Un
         }
     }
 }
+
+@Composable
+internal fun HostSummary(host: HostStat) {
+    Column(Modifier.fillMaxWidth().clip(FieldShape).background(Panel).padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Symbol(Glyph.Server, Lavender, 17.dp)
+            Text(host.id, Modifier.weight(1f), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Caption("Live readings", Mint)
+        }
+        val readings = listOf(Triple("CPU", host.cpuPct, Cyan), Triple("RAM", host.memPct, Violet),
+            Triple("Disk", host.diskPct, Mint))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth.value / androidx.compose.ui.platform.LocalDensity.current.fontScale < 280) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    readings.forEach { (label, value, tone) -> Gauge(label, value, tone, pressure = true) }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    readings.forEach { (label, reading, accent) ->
+                        val tone = readingColor(reading, accent, pressure = true)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Caption(label)
+                            Text(percentText(reading), color = tone, fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Box(Modifier.fillMaxWidth().height(4.dp).clip(Pill).background(Chip)) {
+                                val ratio = ((reading ?: 0.0) / 100).toFloat().coerceIn(0f, 1f)
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(ratio).clip(Pill).background(tone))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun percentText(value: Double?) = value?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"

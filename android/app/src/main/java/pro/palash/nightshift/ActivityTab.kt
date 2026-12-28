@@ -3,8 +3,13 @@ package pro.palash.nightshift
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import java.text.SimpleDateFormat
+import java.util.Date
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,96 +32,128 @@ internal fun ActivityTab(
     room: Room, alerts: Boolean, connected: Boolean, locked: Boolean,
     toggleAlerts: () -> Unit, fullScreenSettings: (() -> Unit)?, channelWarning: String?,
 ) {
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val entries = if (query.isBlank()) room.audit else room.audit.filter {
+        it.message.contains(query.trim(), ignoreCase = true) || it.tier.contains(query.trim(), ignoreCase = true)
+    }
+    val focus = remember { FocusRequester() }
     LazyColumn(
         modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Heading("Activity", Modifier.weight(1f))
-                Caption("Nightshift ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", mono = true)
-            }
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth().clip(GroupShape).background(Panel).border(Hairline, GroupShape)
-                    .clickable(enabled = !locked, onClick = toggleAlerts).padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Heading("Background alerts")
-                    when {
-                        !alerts -> Caption("Lock-screen alerts are off")
-                        connected -> Caption("Connected for incoming calls", Mint)
-                        else -> Caption("Reconnecting…", Amber)
-                    }
-                }
-                Badge(if (alerts) "Stop" else "Enable", if (alerts) Rose else Cyan)
-            }
-        }
-        if (alerts && channelWarning != null) item { Caption(channelWarning, Amber) }
-        if (alerts && fullScreenSettings != null) {
-            item {
-                CardPanel(Amber) {
-                    Caption("Full-screen calls are off. Android can still show a notification.", Amber)
-                    Choice("Open call settings", true, !locked, Amber, onClick = fullScreenSettings)
-                }
-            }
-        }
-        item {
-            CardPanel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Heading("Safety Gate", Modifier.weight(1f))
-                    room.policy?.let { Badge(it.replaceFirstChar(Char::uppercase), Lavender) }
-                }
-                val decision = room.decision
-                if (decision == null) {
-                    Caption(if (room.live) "Prism enabled · Waiting for a safety check." else "Local rules · Waiting for a safety check.")
+                if (searching) {
+                    OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f).focusRequester(focus),
+                        singleLine = true, placeholder = { Text("Search activity") }, shape = FieldShape)
+                    LaunchedEffect(Unit) { focus.requestFocus() }
                 } else {
+                    Column(Modifier.weight(1f)) {
+                        Heading("Activity")
+                        Caption("Nightshift ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                    }
+                }
+                IconButton(onClick = { searching = !searching; query = "" }) {
+                    if (searching) Symbol(Glyph.Close, Faint, 21.dp, "Close search")
+                    else Symbol(Glyph.Search, Cyan, 21.dp, "Search activity log")
+                }
+            }
+        }
+        if (!searching) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clip(GroupShape).background(Panel).border(Hairline, GroupShape)
+                        .clickable(enabled = !locked, onClick = toggleAlerts).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Symbol(Glyph.Bell, if (alerts) Mint else Faint)
+                    Column(Modifier.weight(1f)) {
+                        Heading("Background alerts")
+                        when {
+                            !alerts -> Caption("Lock-screen alerts are off")
+                            connected -> Caption("Connected for incoming calls", Mint)
+                            else -> Caption("Reconnecting…", Amber)
+                        }
+                    }
+                    Badge(if (alerts) "Stop" else "Enable", if (alerts) Rose else Cyan)
+                }
+            }
+            if (alerts && channelWarning != null) item { Caption(channelWarning, Amber) }
+            if (alerts && fullScreenSettings != null) {
+                item {
+                    CardPanel(Amber) {
+                        Caption("Full-screen calls are off. Android can still show a notification.", Amber)
+                        Choice("Open call settings", true, !locked, Amber, onClick = fullScreenSettings)
+                    }
+                }
+            }
+            item {
+                CardPanel {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Badge(decision.tier.replaceFirstChar(Char::uppercase), tierColor(decision.tier))
-                        Caption(decision.source)
+                        Symbol(Glyph.Shield, Cyan)
+                        Heading("Safety gate", Modifier.weight(1f))
+                        room.policy?.let { Badge(it.replaceFirstChar(Char::uppercase), Lavender) }
                     }
-                    val summary = when {
-                        room.pending != null -> "Awaiting approval"
-                        decision.tier == "block" -> "Request blocked"
-                        decision.tier == "safe" -> "Allowed"
-                        !room.monitor && room.phase == "recovered" -> "Approved · Recovery verified"
-                        else -> "Approval required by policy"
-                    }
-                    val targetManaged = room.incidentHostId?.let { id ->
-                        room.hosts.firstOrNull { it.id == id }?.managed
-                    } ?: room.hosts.any { it.managed }
-                    val actionLabel = decision.action
-                        ?.takeIf { !(room.monitor && !targetManaged && it == "restart_worker") }
-                        ?.replace('_', ' ')
-                    Caption(listOfNotNull(summary, actionLabel).joinToString(" · "))
-                    if (decision.probabilities.isNotEmpty()) {
-                        listOf("safe", "confirm", "block").forEach { tier ->
-                            Gauge(
-                                tier.replaceFirstChar(Char::uppercase),
-                                decision.probabilities[tier]?.times(100),
-                                tierColor(tier),
-                            )
+                    val decision = room.decision
+                    if (decision == null) {
+                        Caption(if (room.live) "Prism enabled · Waiting for a safety check." else "Local rules · Waiting for a safety check.")
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Badge(decision.tier.replaceFirstChar(Char::uppercase), tierColor(decision.tier))
+                            Caption(decision.source)
+                        }
+                        val summary = when {
+                            room.pending != null -> "Awaiting approval"
+                            decision.tier == "block" -> "Request blocked"
+                            decision.tier == "safe" -> "Allowed"
+                            !room.monitor && room.phase == "recovered" -> "Approved · Recovery verified"
+                            else -> "Approval required by policy"
+                        }
+                        val targetManaged = room.incidentHostId?.let { id ->
+                            room.hosts.firstOrNull { it.id == id }?.managed
+                        } ?: room.hosts.any { it.managed }
+                        val actionLabel = decision.action
+                            ?.takeIf { !(room.monitor && !targetManaged && it == "restart_worker") }
+                            ?.replace('_', ' ')
+                        Caption(listOfNotNull(summary, actionLabel).joinToString(" · "))
+                        if (decision.probabilities.isNotEmpty()) {
+                            listOf("safe", "confirm", "block").forEach { tier ->
+                                Gauge(
+                                    tier.replaceFirstChar(Char::uppercase),
+                                    decision.probabilities[tier]?.times(100),
+                                    tierColor(tier),
+                                )
+                            }
                         }
                     }
                 }
             }
+            if (room.monitor || room.durable != null) item { Workflows(room) }
         }
-        if (room.monitor || room.durable != null) item { Workflows(room) }
         item {
-            CardPanel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Heading("Activity log", Modifier.weight(1f))
-                    Badge(String.format(Locale.US, "%02d", room.audit.size), Lavender)
-                }
-                if (room.audit.isEmpty()) Caption("No activity yet")
-                room.audit.forEachIndexed { index, entry ->
-                    if (index != 0) HorizontalDivider(color = Stroke)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.padding(top = 3.dp)) { Dot(tierColor(entry.tier)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Heading(if (searching) "Search results" else "Activity log", Modifier.weight(1f))
+                Badge(entries.size.toString(), Lavender)
+            }
+            if (entries.isEmpty()) Caption(if (query.isBlank()) "No activity yet." else "No matches. Try another phrase.")
+        }
+        items(entries.size) { index ->
+            val entry = entries[index]
+            val dateFormat = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+            val day = dateFormat.format(Date(entry.at))
+            if (index == 0 || day != dateFormat.format(Date(entries[index - 1].at))) {
+                Caption(day, Lavender, modifier = Modifier.padding(bottom = 10.dp))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.padding(top = 3.dp)) { Dot(tierColor(entry.tier)) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SelectionContainer {
+                        Text(entry.message, color = Ink, fontSize = 15.sp, lineHeight = 21.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Caption(clockTime(entry.at), mono = true)
-                        Text(entry.message, color = Ink, fontSize = 14.sp, lineHeight = 20.sp)
+                        Caption(entry.tier.replaceFirstChar(Char::uppercase), tierColor(entry.tier))
                     }
                 }
             }
@@ -130,7 +167,8 @@ private fun Workflows(room: Room) {
     val tasks = durable?.tasks.orEmpty().filter { it.active }
     CardPanel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Heading("Durable workflows", Modifier.weight(1f))
+            Symbol(Glyph.Pulse, Lavender)
+            Heading("Workflows", Modifier.weight(1f))
             when {
                 durable?.enabled != true -> Badge("Off", Faint)
                 durable.online -> Badge("Online", Mint, pulse = true)

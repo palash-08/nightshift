@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private var singleShot: Job? = null
     private var listener: Job? = null
     private var startingRecording = false
-    private var pendingStop = false
+    private var pendingStop: Boolean? = null
     private var suppressListen = false
     private var voiceGeneration = 0
     private var permissionRoom: Room? = null
@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
                             it.addMonitor(spec.name, spec.kind, spec.target, spec.interval, spec.threshold, spec.mount)
                         }
                     },
+                    holdClip = { finishRecording(hold = true) },
                     onDismissError = if (offline) null else ({ error = null; permissionDenied = false }),
                 )
             }
@@ -388,7 +389,7 @@ class MainActivity : ComponentActivity() {
         stopAudio()
         recording = snapshot
         startingRecording = true
-        pendingStop = false
+        pendingStop = null
         singleShot = lifecycleScope.launch {
             var started = false
             try {
@@ -404,10 +405,10 @@ class MainActivity : ComponentActivity() {
             } finally {
                 startingRecording = false
             }
-            if (started && pendingStop) {
-                pendingStop = false
+            if (started) pendingStop?.let { hold ->
+                pendingStop = null
                 singleShot = null
-                finishRecording()
+                finishRecording(hold)
             }
         }
     }
@@ -421,17 +422,18 @@ class MainActivity : ComponentActivity() {
     private fun finishRecording(hold: Boolean = false) {
         val snapshot = recording ?: return
         heldClip?.let { bytes ->
+            if (hold) return
             heldClip = null
             recording = null
             submitClip(snapshot, bytes, wav = false)
             return
         }
         if (startingRecording) {
-            pendingStop = true
+            pendingStop = hold
             return
         }
         if (singleShot?.isActive == true) return
-        pendingStop = false
+        pendingStop = null
         singleShot = lifecycleScope.launch {
             val bytes = try {
                 voice.finish()
@@ -592,7 +594,7 @@ class MainActivity : ComponentActivity() {
         heldClip = null
         disableHandsFree()
         startingRecording = false
-        pendingStop = false
+        pendingStop = null
         singleShot?.cancel()
         singleShot = null
         stopSpeaking(resumeListening = false)

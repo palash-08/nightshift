@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke as Outline
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -26,24 +27,24 @@ import androidx.compose.ui.unit.*
 import kotlin.math.PI
 import kotlin.math.sin
 
-internal val Night = Color(0xFF070B16)
-internal val Panel = Color(0xFF131B2E)
-internal val Raised = Color(0xFF1A243D)
-internal val Chip = Color(0xFF233052)
+internal val Night = Color(0xFF090E1C)
+internal val Panel = Color(0xFF131D31)
+internal val Raised = Color(0xFF1C2943)
+internal val Chip = Color(0xFF263550)
 internal val Stroke = Color(0xFF94A3B8).copy(alpha = .18f)
 internal val Ink = Color(0xFFF2F6FF)
-internal val Faint = Color(0xFFA6B6D1)
-internal val Mint = Color(0xFF34D399)
+internal val Faint = Color(0xFFAABBD6)
+internal val Mint = Color(0xFF54E0B2)
 internal val Amber = Color(0xFFFBBF24)
 internal val Rose = Color(0xFFFB7185)
-internal val Cyan = Color(0xFF38BDF8)
+internal val Cyan = Color(0xFF69D7FA)
 internal val Violet = Color(0xFFA78BFA)
 internal val Indigo = Color(0xFF6366F1)
-internal val Periwinkle = Color(0xFF818CF8)
-internal val Lavender = Color(0xFFBBC5FF)
+internal val Periwinkle = Color(0xFF9EABFF)
+internal val Lavender = Color(0xFFC3CDFF)
 internal val Brand = Brush.linearGradient(listOf(Indigo, Periwinkle, Cyan))
-internal val Action = Brush.linearGradient(listOf(Color(0xFF5144CF), Color(0xFF4658D6), Color(0xFF126DA7)))
-internal val GroupShape = RoundedCornerShape(22.dp)
+internal val Action = Brush.linearGradient(listOf(Color(0xFF5149BB), Color(0xFF4353BC), Color(0xFF3564AC)))
+internal val GroupShape = RoundedCornerShape(20.dp)
 internal val FieldShape = RoundedCornerShape(16.dp)
 internal val Pill = RoundedCornerShape(50)
 internal val Hairline = BorderStroke(1.dp, Stroke)
@@ -56,19 +57,22 @@ internal fun NightshiftTheme(content: @Composable () -> Unit) {
             primary = Periwinkle, onPrimary = Night, secondary = Cyan,
             background = Night, surface = Panel, surfaceContainer = Raised,
             onBackground = Ink, onSurface = Ink, onSurfaceVariant = Faint,
-            outline = Stroke, error = Rose,
+            outline = Stroke, outlineVariant = Stroke, error = Rose,
+            primaryContainer = Chip, onPrimaryContainer = Ink, secondaryContainer = Raised,
+            onSecondaryContainer = Ink, onSecondary = Night, surfaceVariant = Raised,
+            surfaceContainerHigh = Panel, surfaceTint = Color.Transparent,
         ),
         content = content,
     )
 }
 
 internal fun Modifier.midnight(hero: Boolean = false) = background(
-    Brush.verticalGradient(listOf(Night, Color(0xFF0D1326), Color(0xFF111A30))),
+    Brush.verticalGradient(listOf(Night, Color(0xFF0D1527), Night)),
 ).drawBehind {
     val r = if (hero) 400.dp.toPx() else 280.dp.toPx()
-    drawRect(Brush.radialGradient(listOf(Indigo.copy(if (hero) .32f else .22f), Color.Transparent),
+    drawRect(Brush.radialGradient(listOf(Indigo.copy(if (hero) .28f else .13f), Color.Transparent),
         Offset(size.width * .12f, 0f), r))
-    drawRect(Brush.radialGradient(listOf(Cyan.copy(.12f), Color.Transparent),
+    drawRect(Brush.radialGradient(listOf(Cyan.copy(.065f), Color.Transparent),
         Offset(size.width, size.height * .08f), r * .76f))
 }
 
@@ -77,7 +81,7 @@ internal fun CardPanel(tint: Color? = null, content: @Composable ColumnScope.() 
     val edge = tint?.copy(.36f) ?: Stroke
     Column(
         Modifier.fillMaxWidth().clip(GroupShape).background(Panel)
-            .background(Brush.linearGradient(listOf((tint ?: Periwinkle).copy(if (tint == null) .06f else .13f), Color.Transparent)))
+            .background(tint?.copy(.08f) ?: Color.Transparent)
             .border(1.dp, edge, GroupShape).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
@@ -130,6 +134,7 @@ internal fun Choice(
         Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clip(Pill)
             .background(if (selected) tone.copy(.16f) else Raised)
             .border(1.dp, if (selected) tone.copy(.44f) else Stroke, Pill)
+            .semantics { this.selected = selected }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -157,7 +162,19 @@ internal fun Primary(
 }
 
 internal enum class Glyph(val path: String) {
-    Stop("M5 5h14v14H5ZM8 8h8v8H8ZM11 11h2v2h-2Z"),
+    Stop("M6 5h12q1 0 1 1v12q0 1 -1 1H6q-1 0 -1 -1V6q0 -1 1 -1Z"),
+    Bell("M6 9a6 6 0 0 1 12 0c0 5 2 6 3 8H3c1 -2 3 -3 3 -8ZM10 21h4"),
+    More("M5 12h.3M12 12h.3M19 12h.3"),
+    Next("M9 6l6 6 -6 6"),
+    Copy("M9 9h12v12H9ZM15 6V3H3v12h3"),
+    Check("M4 12l5 5 11 -11"),
+    Eye("M2 12q10 -15 20 0q-10 15 -20 0ZM9 12a3 3 0 1 1 6 0a3 3 0 1 1 -6 0"),
+    Hide("M3 3l18 18M9 5q7 -2 13 7l-3 4M5 8l-3 4q6 9 14 6"),
+    Shield("M12 2l8 3v6q0 7 -8 11q-8 -4 -8 -11V5ZM8 12l3 3 5 -6"),
+    Search("M3 10a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM15 15l6 6"),
+    Pause("M8 5v14M16 5v14"),
+    Phone("M7 3H4q-2 0 -1 5q3 10 13 13q5 1 5 -1v-4l-5 -2 -3 2 -5 -5 2 -3Z"),
+    Hangup("M2 15v-3q10 -8 20 0v3l-5 1 -1 -4q-4 -2 -8 0l-1 4Z"),
     Mic("M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1 -6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"),
     Send("M12 20V4M5 11l7 -7 7 7"),
     Audio("M3 9h4l5 -4v14l-5 -4H3ZM16 9q3 3 0 6M19 5q7 7 0 14"),
@@ -179,7 +196,9 @@ internal fun Symbol(icon: Glyph, tint: Color, size: Dp = 20.dp, description: Str
     val path = remember(icon) { PathParser().parsePathString(icon.path).toPath() }
     Canvas(Modifier.size(size).semantics { if (description != null) contentDescription = description }) {
         scale(this.size.width / 24f, pivot = Offset.Zero) {
-            drawPath(path, tint, style = Outline(1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (icon == Glyph.Stop) drawPath(path, tint)
+            else drawPath(path, tint, style = Outline(if (icon == Glyph.More) 3.2f else 1.8f,
+                cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -214,7 +233,7 @@ internal fun SpeakingWave() {
     val phase = rememberInfiniteTransition(label = "speech").animateFloat(
         0f, (2 * PI).toFloat(), infiniteRepeatable(tween(850, easing = LinearEasing)), label = "amplitude",
     )
-    Canvas(Modifier.size(22.dp)) {
+    Canvas(Modifier.size(20.dp)) {
         repeat(5) { i ->
             val x = size.width * (.1f + i * .2f)
             val amplitude = size.height * (.25f + .14f * sin(phase.value + i * 1.45f))
@@ -248,6 +267,25 @@ internal fun CallOrb(incoming: Boolean = false, diameter: Dp = 164.dp) {
             val half = r * (.07f + (.5f + .5f * sin(2 * angle + i * 1.32f)) * (.25f - .047f * kotlin.math.abs(i)))
             drawLine(Brush.verticalGradient(listOf(Color.White, Cyan), center.y - half, center.y + half),
                 Offset(x, center.y - half), Offset(x, center.y + half), .047f * r, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+internal fun FilterStrip(options: List<Pair<String, Int>>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(FieldShape).background(Panel).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        options.forEachIndexed { index, (label, count) ->
+            val active = index == selectedIndex
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
+                .background(if (active) Chip else Color.Transparent)
+                .semantics { selected = active }.clickable(role = Role.Tab) { onSelect(index) }
+                .padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(count.toString(), color = if (active) Cyan else Ink, fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Text(label, color = if (active) Ink else Faint, fontSize = 12.sp, lineHeight = 17.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
     }
 }
