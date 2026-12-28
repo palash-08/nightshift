@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -187,10 +188,15 @@ class Security:
 def create_app(provider=None, *, monitor=None):
     if monitor:
         from .monitor import (
+            OPERATOR,
+            SESSION_COOKIE,
+            SESSION_TTL,
             Access,
+            AuthFailures,
             BriefingRequest,
             DurableGraphRequest,
             InvestigationRequest,
+            LoginRequest,
             MonitorRoom,
             PromptRequest,
             ReminderRequest,
@@ -239,11 +245,15 @@ def create_app(provider=None, *, monitor=None):
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(BodyLimit)
     if monitor:
-        app.add_middleware(Access, settings=monitor)
+        failures = AuthFailures()
+        app.add_middleware(Access, room=room, failures=failures)
     app.add_middleware(Security, authenticated=bool(monitor))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
+        # Even an extra field name in a validation location may be sensitive.
+        if request.scope["path"] == "/api/auth/login":
+            return JSONResponse({"detail": "Invalid sign-in request."}, 422)
         # Never echo raw inputs (credentials or unencodable NaN/Infinity).
         return JSONResponse(
             {
@@ -276,7 +286,59 @@ def create_app(provider=None, *, monitor=None):
                 ok = False
         return JSONResponse({"ok": ok}, 200 if ok else 503)
 
+    def session_status(authenticated, via_cookie):
+        return {
+            "authenticated": authenticated,
+            "auth_required": bool(monitor),
+            "username": OPERATOR if monitor and authenticated else None,
+            "via_cookie": via_cookie,
+        }
+
+    @app.get("/api/auth/session")
+    async def session(request: Request):
+        if not monitor:
+            return session_status(True, False)
+        return session_status(request.state.authenticated, request.state.via_cookie)
+
     if monitor:
+
+        def session_cookie(request, response, token):
+            proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+            response.set_cookie(
+                SESSION_COOKIE,
+                token,
+                max_age=SESSION_TTL if token else 0,
+                path="/",
+                secure=proto.split(",")[0].strip().lower() == "https",
+                httponly=True,
+                samesite="strict",
+            )
+
+        @app.post("/api/auth/login")
+        async def login(data: LoginRequest, request: Request, response: Response):
+            if failures.throttled(request.scope):
+                raise HTTPException(
+                    429, "Too many attempts", headers={"Retry-After": "30"}
+                )
+            valid_user = secrets.compare_digest(
+                data.username.encode(), OPERATOR.encode()
+            )
+            valid_password = secrets.compare_digest(
+                data.password.encode(), monitor.password.encode()
+            )
+            if not (valid_user and valid_password):
+                failures.throttled(request.scope, record_failure=True)
+                raise HTTPException(401, "Invalid username or password.")
+            session_cookie(request, response, room.create_session())
+            return session_status(True, True)
+
+        @app.post("/api/auth/logout")
+        async def logout(request: Request, response: Response):
+            token = request.cookies.get(SESSION_COOKIE)
+            if token:
+                room.revoke_session(token)
+            session_cookie(request, response, "")
+            return {"ok": True}
 
         @app.post("/api/agent/report")
         async def report(data: Report):
@@ -371,6 +433,8 @@ def create_app(provider=None, *, monitor=None):
         if len(room.listeners) >= 32:
             await ws.close(code=1013)
             return
+        # Cookie sessions can expire or be revoked while the stream is open.
+        session_token = getattr(ws.state, "session_token", None)
         changed = asyncio.Event()
         room.listeners.add(changed)
         reader = None
@@ -386,6 +450,9 @@ def create_app(provider=None, *, monitor=None):
             await ws.accept()
             reader = asyncio.create_task(read_until_disconnect())
             while not reader.done():
+                if session_token and not room.valid_session(session_token):
+                    await ws.close(code=4401)
+                    return
                 async with room.lock:
                     room.expire()
                     changed.clear()
@@ -395,6 +462,9 @@ def create_app(provider=None, *, monitor=None):
                     try:
                         await asyncio.wait_for(changed.wait(), 1)
                     except asyncio.TimeoutError:
+                        if session_token and not room.valid_session(session_token):
+                            await ws.close(code=4401)
+                            return
                         async with room.lock:
                             room.expire()
         except asyncio.TimeoutError:

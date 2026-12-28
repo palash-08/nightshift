@@ -18,6 +18,7 @@ from collections import OrderedDict, deque
 from copy import copy
 from dataclasses import dataclass
 from functools import wraps
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -31,7 +32,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from starlette.datastructures import Headers
+from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
 
 from . import reasoning
@@ -102,12 +103,66 @@ class Settings:
         )
 
 
+SESSION_COOKIE = "nightshift_session"
+SESSION_TTL = 604800
+OPERATOR = "nightshift"
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    username: str = Field(max_length=128)
+    password: str = Field(max_length=4096)
+
+
+class AuthFailures:
+    """Share the per-client failure budget across login, HTTP and WS."""
+
+    def __init__(self):
+        self.failures = OrderedDict()
+
+    def throttled(self, scope, *, record_failure=False):
+        ip = (scope.get("client") or ("unknown",))[0]
+        now = time.monotonic()
+        attempts = self.failures.setdefault(ip, deque(maxlen=20))
+        self.failures.move_to_end(ip)
+        if len(self.failures) > 4096:
+            self.failures.popitem(last=False)
+        while attempts and now - attempts[0] >= 60:
+            attempts.popleft()
+        if len(attempts) >= 20:
+            return True
+        if record_failure:
+            attempts.append(now)
+            logger.warning('{"event":"auth_failure","attempt":%d}', len(attempts))
+        return False
+
+
+def public_shell(path):
+    if path in {
+        "/healthz",
+        "/readyz",
+        "/",
+        "/index.html",
+        "/frames.js",
+        "/favicon.ico",
+        "/favicon.svg",
+    }:
+        return True
+    # ASGI path is already URL-decoded. Only admit unambiguous asset segments.
+    return path.startswith("/assets/") and all(
+        re.fullmatch(r"[a-zA-Z0-9_@-][a-zA-Z0-9_@.-]*", segment) and ".." not in segment
+        for segment in path.split("/")[2:]
+    )
+
+
 class Access:
     """Keep agent, orchestrator, and operator permissions separate, including WebSockets."""
 
-    def __init__(self, app, settings):
+    def __init__(self, app, room, failures):
         self.app = app
-        self.failures = OrderedDict()
+        self.room = room
+        self.failures = failures
+        settings = room.settings
         self.agent = f"Bearer {settings.token}".encode()
         self.orchestrator = (
             f"Bearer {settings.orchestrator_token}".encode()
@@ -115,43 +170,50 @@ class Access:
             else None
         )
         self.operator = b"Basic " + base64.b64encode(
-            f"nightshift:{settings.password}".encode()
+            f"{OPERATOR}:{settings.password}".encode()
         )
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in {"http", "websocket"}:
             return await self.app(scope, receive, send)
-        h = Headers(scope=scope)
         path = scope["path"]
-        if (
-            scope["type"] == "http"
-            and path in {"/healthz", "/readyz"}
-            and scope["method"] in {"GET", "HEAD"}
+        method = scope.get("method")
+        if scope["type"] == "http" and (
+            (method in {"GET", "HEAD"} and public_shell(path))
+            or (method == "POST" and path in {"/api/auth/login", "/api/auth/logout"})
         ):
             return await self.app(scope, receive, send)
+
+        connection = HTTPConnection(scope)
+        authorization = connection.headers.get("authorization", "").encode()
         agent = path == "/api/agent/report"
         orchestrator = path.startswith("/api/orchestrator/")
-        if orchestrator:
-            if not self.orchestrator:
+        if agent or orchestrator:
+            expected = self.agent if agent else self.orchestrator
+            if not expected:
                 return await PlainTextResponse("Orchestrator disabled", 404)(
                     scope, receive, send
                 )
-            expected = self.orchestrator
+            authenticated = secrets.compare_digest(authorization, expected)
         else:
-            expected = self.agent if agent else self.operator
-        if not secrets.compare_digest(h.get("authorization", "").encode(), expected):
-            ip = (scope.get("client") or ("unknown",))[0]
-            now = time.monotonic()
-            attempts = self.failures.setdefault(ip, deque(maxlen=20))
-            self.failures.move_to_end(ip)
-            if len(self.failures) > 4096:
-                self.failures.popitem(last=False)
-            while attempts and now - attempts[0] >= 60:
-                attempts.popleft()
-            throttled = len(attempts) >= 20
-            if not throttled:
-                attempts.append(now)
-                logger.warning('{"event":"auth_failure","attempt":%d}', len(attempts))
+            token = connection.cookies.get(SESSION_COOKIE)
+            via_cookie = self.room.valid_session(token)
+            authenticated = via_cookie or (
+                bool(authorization)
+                and not self.failures.throttled(scope)
+                and secrets.compare_digest(authorization, self.operator)
+            )
+            if method == "GET" and path == "/api/auth/session":
+                if authorization and not authenticated:
+                    self.failures.throttled(scope, record_failure=True)
+                connection.state.authenticated = authenticated
+                connection.state.via_cookie = via_cookie
+                return await self.app(scope, receive, send)
+            if via_cookie and scope["type"] == "websocket":
+                connection.state.session_token = token
+
+        if not authenticated:
+            throttled = self.failures.throttled(scope, record_failure=True)
             if scope["type"] == "websocket":
                 return await send({"type": "websocket.close", "code": 1008})
             if throttled:
@@ -161,11 +223,7 @@ class Access:
             return await PlainTextResponse(
                 "Unauthorized",
                 401,
-                headers={
-                    "WWW-Authenticate": "Bearer"
-                    if (agent or orchestrator)
-                    else 'Basic realm="Nightshift"'
-                },
+                headers={"WWW-Authenticate": "Bearer"} if agent or orchestrator else {},
             )(scope, receive, send)
         await self.app(scope, receive, send)
 
@@ -407,6 +465,12 @@ class MonitorRoom(Room):
         )
         self.db = open_database(settings.database)
         self.db.executescript("""
+          CREATE TABLE IF NOT EXISTS sessions(
+            token_hash TEXT PRIMARY KEY,
+            pw_tag TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL
+          );
           CREATE TABLE IF NOT EXISTS incidents(
             id TEXT PRIMARY KEY,
             opened REAL,
@@ -586,6 +650,45 @@ class MonitorRoom(Room):
             self.investigation.cancel()
             await asyncio.gather(self.investigation, return_exceptions=True)
         self.db.close()
+
+    def create_session(self):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.db:
+            self.db.execute(
+                "INSERT INTO sessions(token_hash, pw_tag, created_at, expires_at) VALUES(?,?,?,?)",
+                (
+                    sha256(token.encode()).hexdigest(),
+                    sha256(self.settings.password.encode()).hexdigest(),
+                    now,
+                    now + SESSION_TTL,
+                ),
+            )
+        return token
+
+    def valid_session(self, token):
+        if not token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return False
+        row = self.db.execute(
+            "SELECT pw_tag, expires_at FROM sessions WHERE token_hash=?",
+            (sha256(token.encode()).hexdigest(),),
+        ).fetchone()
+        if not row:
+            return False
+        if (
+            row[1] <= time.time()
+            or row[0] != sha256(self.settings.password.encode()).hexdigest()
+        ):
+            self.revoke_session(token)
+            return False
+        return True
+
+    def revoke_session(self, token):
+        with self.db:
+            self.db.execute(
+                "DELETE FROM sessions WHERE token_hash=?",
+                (sha256(token.encode()).hexdigest(),),
+            )
 
     def _save_meta(self, key, value):
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
@@ -1435,6 +1538,7 @@ class MonitorRoom(Room):
             self.next_prune = now + 600
 
     def _prune(self, now):
+        self.db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         self.db.execute(
             "DELETE FROM outbox WHERE created_at < ? OR seq <= "
             "(SELECT seq FROM outbox ORDER BY seq DESC LIMIT 1 OFFSET 5000)",

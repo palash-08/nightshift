@@ -12,11 +12,14 @@ import {
   CloudLightning,
   Cpu,
   Database,
+  Eye,
+  EyeOff,
   Globe,
   HardDrive,
   Headphones,
   History,
   LoaderCircle,
+  LogOut,
   Mic,
   MicOff,
   Search,
@@ -67,10 +70,10 @@ const icons = {
 const clock = (ms) =>
   new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
 const phaseNames = {
-  standby: "On standby",
+  standby: "Ready",
   ringing: "Incoming call",
   paused: "Call ended",
-  recovered: "Service restored",
+  recovered: "Recovered",
   active: "On call",
   verifying: "Verifying recovery",
   investigating: "Investigating",
@@ -92,11 +95,6 @@ const statusLabel = (service) =>
       ? service.detail || "Unknown"
       : (service.detail || "Critical").split(";")[0];
 
-// A fixed waveform frames the call indicator without implying microphone input.
-const waveHeights = [
-  3, 5, 3, 8, 5, 11, 7, 3, 6, 10, 14, 8, 5, 9, 17, 24, 13, 6, 10, 7, 3, 9, 16,
-  8, 14, 28, 46, 32, 13, 7, 17, 11, 5, 8, 13, 21, 10, 7, 4, 8,
-];
 function BrandMark() {
   return (
     <svg
@@ -108,41 +106,21 @@ function BrandMark() {
       aria-hidden="true"
     >
       <path d="M26 22A13 13 0 0 1 12 4a13 13 0 1 0 14 18Z" />
-      <path d="M15 13h4l2-6 4 10 2-4h3" stroke="#67e8f9" />
+      <path d="M15 13h4l2-6 4 10 2-4h3" />
     </svg>
   );
 }
-function Waveform() {
-  return (
-    <div className="waveform">
-      {waveHeights.map((height, i) => (
-        <i key={i} style={{ height }} />
-      ))}
-    </div>
-  );
-}
 
-function Orb({ phase }) {
-  return (
-    <div className={"orb " + phase} aria-hidden="true">
-      <Waveform />
-      <div className="dial">
-        <div className="signal">
-          {phase === "recovered" ? (
-            <Check size={42} />
-          ) : (
-            [8, 18, 32, 15, 45, 27, 13, 21, 8].map((h, i) => (
-              <i
-                key={i}
-                style={{ height: h, animationDelay: -i * 0.17 + "s" }}
-              />
-            ))
-          )}
-        </div>
-      </div>
-      <Waveform />
-    </div>
-  );
+function StatusDot({ phase, critical, waiting }) {
+  const tone =
+    critical || phase === "ringing"
+      ? "block"
+      : waiting || phase === "active"
+        ? "muted"
+        : ["paused", "verifying", "investigating"].includes(phase)
+          ? "confirm"
+          : "safe";
+  return <span className={`dot status-dot ${tone}`} aria-hidden="true" />;
 }
 
 const serviceKey = (item) => `${item?.host_id || "default"}:${item?.id}`;
@@ -556,10 +534,10 @@ function MonitorOverview({ monitor, hosts }) {
                 <>
                   <div className="bars">
                     {[
-                      ["CPU", stats.cpu_pct, "info"],
-                      ["RAM", stats.mem_pct, "violet"],
-                      ["Disk", stats.disk_pct, "safe"],
-                    ].map(([label, raw, color]) => {
+                      ["CPU", stats.cpu_pct],
+                      ["RAM", stats.mem_pct],
+                      ["Disk", stats.disk_pct],
+                    ].map(([label, raw]) => {
                       const value =
                         available && Number.isFinite(raw) ? raw : null;
                       return (
@@ -570,7 +548,7 @@ function MonitorOverview({ monitor, hosts }) {
                               ? "block"
                               : value >= 75
                                 ? "confirm"
-                                : color
+                                : "muted"
                           }
                         >
                           <div className="flex justify-between items-center">
@@ -601,16 +579,16 @@ function MonitorOverview({ monitor, hosts }) {
                     </p>
                   )}
                   {[
-                    ["CPU", stats.top_cpu, "chip-cpu"],
-                    ["RAM", stats.top_mem, "chip-mem"],
+                    ["CPU", stats.top_cpu],
+                    ["RAM", stats.top_mem],
                   ].map(
-                    ([label, list, chipClass]) =>
+                    ([label, list]) =>
                       available &&
                       list?.length > 0 && (
                         <div className="processes" key={label}>
                           Top {label}
                           {list.slice(0, 3).map((p, index) => (
-                            <code key={index} className={chipClass}>
+                            <code key={index}>
                               {p.name}{" "}
                               {label === "CPU"
                                 ? metric(p.cpu, 0)
@@ -1046,7 +1024,7 @@ function DurableWorkflows({ durable, now }) {
               : /snooze|unpause|resume/i.test(t.kind)
                 ? ["Snooze", Clock, "info"]
                 : /detective/i.test(t.kind)
-                  ? ["Detective", Search, "violet"]
+                  ? ["Detective", Search, "muted"]
                   : ["Workflow", Clock, "muted"];
             const tone =
               t.status === "sleeping"
@@ -1118,17 +1096,217 @@ function Audit({ audit }) {
   );
 }
 
+async function authRequest(action, credentials) {
+  const response = await fetch("/api/auth/" + action, {
+    method: action === "session" ? "GET" : "POST",
+    cache: "no-store",
+    signal: AbortSignal.timeout(12000),
+    ...(credentials && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(credentials),
+    }),
+  });
+  if (!response.ok) {
+    const error = Error(
+      "Unable to reach Nightshift. Check your connection and try again.",
+    );
+    if (response.status === 401)
+      error.message = "Incorrect username or password. Try again.";
+    if (response.status === 403)
+      error.message =
+        "This address isn’t allowed. Open Nightshift from its configured address.";
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("Retry-After")) || 30;
+      error.message = `Too many attempts. Try again in ${seconds} seconds.`;
+    }
+    error.status = response.status;
+    throw error;
+  }
+  const data = await response.json();
+  if (
+    action === "logout"
+      ? data.ok !== true
+      : typeof data.auth_required !== "boolean" ||
+        typeof data.authenticated !== "boolean"
+  )
+    throw Error();
+  return data;
+}
+
+function SignIn({ message, onSignedIn }) {
+  const [error, setError] = useState(message);
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const password = useRef(null);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const session = await authRequest("login", Object.fromEntries(fields));
+      if (!session.authenticated) throw Error();
+      onSignedIn(session);
+    } catch (err) {
+      setError(
+        err.status
+          ? err.message
+          : "Can’t reach Nightshift. Check your connection and try again.",
+      );
+      if (err.status === 401) password.current.value = "";
+      setVisible(false);
+      setBusy(false);
+      password.current.focus();
+      password.current.select();
+    }
+  }
+
+  return (
+    <form
+      className="sign-in"
+      method="post"
+      onSubmit={submit}
+      aria-label="Sign in"
+      aria-busy={busy}
+    >
+      <label htmlFor="username">Username</label>
+      <input
+        id="username"
+        name="username"
+        autoComplete="username"
+        autoCapitalize="none"
+        spellCheck={false}
+        defaultValue="nightshift"
+        maxLength={128}
+        required
+        readOnly={busy}
+      />
+      <label htmlFor="password">Password</label>
+      <div className="password-field">
+        <input
+          ref={password}
+          id="password"
+          name="password"
+          type={visible ? "text" : "password"}
+          autoComplete="current-password"
+          spellCheck={false}
+          autoCapitalize="none"
+          maxLength={4096}
+          required
+          readOnly={busy}
+          aria-describedby={error ? "auth-error" : undefined}
+        />
+        <button
+          type="button"
+          onClick={() => setVisible(!visible)}
+          disabled={busy}
+          aria-label={visible ? "Hide password" : "Show password"}
+        >
+          {visible ? <EyeOff /> : <Eye />}
+        </button>
+      </div>
+      {error && (
+        <p className="auth-error" id="auth-error" role="alert">
+          {error}
+        </p>
+      )}
+      <button className="primary auth-submit" disabled={busy} type="submit">
+        {busy ? (
+          <>
+            <LoaderCircle className="spin" /> Signing in…
+          </>
+        ) : (
+          "Sign in"
+        )}
+      </button>
+    </form>
+  );
+}
+
 function App() {
-  const [expired, setExpired] = useState(false);
-  if (expired)
+  const [session, setSession] = useState(null);
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState("session");
+  const [error, setError] = useState("");
+
+  async function check(action) {
+    setPending(action);
+    setError("");
+    setSession(null);
+    setMessage("");
+    try {
+      const data = await authRequest(action);
+      setSession(
+        action === "logout"
+          ? { authenticated: false, auth_required: true }
+          : data,
+      );
+      setPending(null);
+    } catch (err) {
+      setError(
+        err.status === 403
+          ? err.message
+          : "Check your connection and try again.",
+      );
+    }
+  }
+  useEffect(() => {
+    check("session");
+  }, []);
+
+  if (session?.authenticated) {
     return (
-      <Recovery
-        title="Authentication required"
-        guidance="Sign in again with your Nightshift operator credentials. If your browser keeps using expired credentials, reopen this console in a private window."
-        action="Retry sign-in"
+      <Console
+        onSignOut={
+          session.auth_required || session.via_cookie
+            ? () => check("logout")
+            : null
+        }
+        onExpired={() => {
+          setSession((current) =>
+            current === session
+              ? { authenticated: false, auth_required: true }
+              : current,
+          );
+          setMessage("Your session ended. Sign in again to continue.");
+        }}
       />
     );
-  return <Console onExpired={() => setExpired(true)} />;
+  }
+  const signingOut = pending === "logout";
+  return (
+    <main className="auth-screen">
+      <div className="auth-layout">
+        <h1 className="brand">
+          <BrandMark />
+          Nightshift
+        </h1>
+        {error ? (
+          <section className="auth-retry" role="alert">
+            <h2>
+              {signingOut
+                ? "Couldn’t confirm sign-out"
+                : "Can’t connect to Nightshift"}
+            </h2>
+            <p>{error}</p>
+            <button onClick={() => check(pending)}>
+              <RotateCcw />
+              {signingOut ? "Retry sign out" : "Retry"}
+            </button>
+          </section>
+        ) : pending ? (
+          <p className="auth-progress" role="status">
+            <LoaderCircle className="spin" />
+            {signingOut ? "Signing out…" : "Checking session…"}
+          </p>
+        ) : (
+          <SignIn message={message} onSignedIn={setSession} />
+        )}
+      </div>
+    </main>
+  );
 }
 
 const POLL_STALE_MS = 15000;
@@ -1144,7 +1322,7 @@ function StaleAge({ since }) {
   );
 }
 
-function Console({ onExpired }) {
+function Console({ onExpired, onSignOut }) {
   const latestSeqRef = useRef(0);
   const serverEpochRef = useRef(null);
   const retiredEpochsRef = useRef(new Set());
@@ -1472,11 +1650,15 @@ function Console({ onExpired }) {
         });
     }
     function disconnect(event) {
+      if (event?.code === 4401) {
+        onExpired();
+        return;
+      }
       clearTimeout(deadline);
       // Failed upgrades often surface as 1006 even when GET /api/state works.
       if (
         (!wsActive && event?.code === 1006) ||
-        [1008, 4401, 4403].includes(event?.code)
+        [1008, 4403].includes(event?.code)
       )
         setStreamBlocked(true);
       wsActive = false;
@@ -1810,7 +1992,12 @@ function Console({ onExpired }) {
   );
   const actions = (
     <div className="actions">
-      {liveMode && ringing && <strong>Incoming call · {subject} alert</strong>}
+      {liveMode && ringing && (
+        <strong>
+          <StatusDot phase={phase} />
+          Incoming call · {subject} alert
+        </strong>
+      )}
       {ringing && room.reminder && (
         <p className="reminder-chip">
           <BellRing />
@@ -1888,7 +2075,7 @@ function Console({ onExpired }) {
     ? "Check your monitors"
     : !monitor?.online
       ? "Waiting for agent"
-      : "On standby";
+      : "Ready";
   const conversation = (
     <div className="conversation">
       {liveMode && phase === "standby" && (
@@ -1928,8 +2115,14 @@ function Console({ onExpired }) {
       >
         {liveMode && !room.transcript.length && phase === "standby" && (
           <div className="quiet">
-            <Orb phase={phase} />
-            <h2>{quietTitle}</h2>
+            <h2 className="status-title" aria-live="polite">
+              <StatusDot
+                phase={phase}
+                critical={hasCritical}
+                waiting={!monitor?.online}
+              />
+              {quietTitle}
+            </h2>
             <div className="quick">
               {[
                 "What's using CPU right now?",
@@ -2055,7 +2248,7 @@ function Console({ onExpired }) {
       {liveMode && errorBanner}
       {clip.state === "recording" && !clip.automatic && (
         <div className="recording-strip" role="status">
-          <b className="dot block pulse" aria-hidden="true" />
+          <b className="dot block" aria-hidden="true" />
           <div className="recording-meta">
             <strong>Recording</strong>
             <code>{clip.remaining}s left</code>
@@ -2112,7 +2305,7 @@ function Console({ onExpired }) {
                     ? "Processing voice…"
                     : room.pending
                       ? "Confirm or cancel…"
-                      : "Ask Nightshift or add a monitor…"
+                      : "Ask Nightshift…"
                 : clip.state === "speaking"
                   ? "Pause to send…"
                   : clip.recording
@@ -2186,6 +2379,17 @@ function Console({ onExpired }) {
             )}
           </div>
           {liveMode && sound}
+          {onSignOut && (
+            <button
+              className="sign-out"
+              onClick={onSignOut}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut />
+              <span>Sign out</span>
+            </button>
+          )}
           {!liveMode && (
             <button
               className="reset"
@@ -2245,7 +2449,7 @@ function Console({ onExpired }) {
             />
             {!ringing && phase !== "standby" && (
               <div className="call-status">
-                <Phone />
+                <StatusDot phase={phase} />
                 {phaseNames[phase]} · {subject}
                 {phase === "verifying" &&
                   " · " + Math.min(3, monitor.successes || 0) + "/3"}
@@ -2377,8 +2581,11 @@ function Console({ onExpired }) {
                   {sound}
                 </div>
                 <div className="hero">
-                  <Orb phase={phase} />
-                  <h2>
+                  <h2 className="status-title" aria-live="polite">
+                    <StatusDot
+                      phase={phase}
+                      waiting={busy && phase === "standby"}
+                    />
                     {busy && phase === "standby"
                       ? "Checking services…"
                       : phaseNames[phase]}
