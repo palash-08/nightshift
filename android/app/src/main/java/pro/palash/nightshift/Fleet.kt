@@ -121,7 +121,15 @@ internal fun MonitorsTab(
     var adding by remember { mutableStateOf(false) }
     var pausing by remember { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf(MonitorFilter.All) }
-    val filtered = room.services.filter(filter::matches)
+    val filtered = room.services.filter(filter::matches).sortedBy { service ->
+        when {
+            !service.paused && service.status == "critical" -> 0
+            !service.paused && service.status != "healthy" && service.status != "unknown" -> 1
+            !service.paused && service.status == "unknown" -> 2
+            service.paused -> 3
+            else -> 4
+        }
+    }
     val canChange = !locked && room.monitor && room.live && room.pending == null && room.phase != "ringing"
     val active = room.services.filterNot { it.paused }
     val healthy = active.count { it.status == "healthy" }
@@ -213,23 +221,38 @@ internal fun MonitorsTab(
                         if (service.paused) service.resumeAt?.let { Caption("Resumes at ${clockTime(it)}", Amber) }
                         if (incident) Caption("Active incident", Amber)
                         else if (isProtected) Caption("Active incident on another host", Amber)
-                        if (service.kind != null || room.hosts.size > 1) {
-                            Caption(listOfNotNull(service.hostId.takeIf { room.hosts.size > 1 },
-                                service.kind?.uppercase(), service.interval?.let { "Every ${it}s" }).joinToString(" · "))
+                        val showHost = room.hosts.size > 1 && !service.name.startsWith("${service.hostId} · ")
+                        if (service.kind != null || showHost) {
+                            Caption(listOfNotNull(
+                                service.hostId.takeIf { showHost },
+                                service.kind?.uppercase(),
+                                service.interval?.let { "Every ${it}s" },
+                            ).joinToString(" · "))
                         }
                     }
                     if (changeable) Symbol(if (open) Glyph.Up else Glyph.Down, Faint)
                 }
                 AnimatedVisibility(open) {
+                    val multiHost = room.hosts.size > 1
+                    val pauseEnabled = canChange && (!isProtected || service.paused)
+                    val removeEnabled = canChange && !isProtected
                     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
                         service.target?.let { Caption(it, mono = true) }
-                        if (room.hosts.size > 1) Caption("Changes to this check apply to all hosts.", Amber)
+                        if (multiHost) Caption("Changes to this check apply to all hosts.", Amber)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TextButton(enabled = canChange && (!isProtected || service.paused), onClick = {
+                            TextButton(enabled = pauseEnabled, onClick = {
                                 if (service.paused) onAction(checkNotNull(id), "resume", 0) else pausing = key
-                            }) { Text(if (service.paused) "Resume" else "Pause", color = if (!canChange || isProtected) Faint else if (service.paused) Mint else Amber) }
-                            TextButton(enabled = canChange && !isProtected, onClick = { onAction(checkNotNull(id), "remove", 0) }) {
-                                Text("Remove", color = if (!canChange || isProtected) Faint else Rose)
+                            }) {
+                                val label = when {
+                                    service.paused && multiHost -> "Resume all"
+                                    service.paused -> "Resume"
+                                    multiHost -> "Pause all"
+                                    else -> "Pause"
+                                }
+                                Text(label, color = if (!pauseEnabled) Faint else if (service.paused) Mint else Amber)
+                            }
+                            TextButton(enabled = removeEnabled, onClick = { onAction(checkNotNull(id), "remove", 0) }) {
+                                Text(if (multiHost) "Remove all" else "Remove", color = if (!removeEnabled) Faint else Rose)
                             }
                         }
                     }
@@ -262,10 +285,14 @@ internal fun MonitorsTab(
     if (pausing != null && pausingService != null) {
         val serviceId = checkNotNull(pausingService.id)
         val isProtected = serviceId == room.activeMonitorId
-        ModalBottomSheet(onDismissRequest = { pausing = null }, containerColor = Panel) {
+        ModalBottomSheet(
+            onDismissRequest = { pausing = null },
+            containerColor = Panel,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Heading("Pause ${pausingService.name}")
+                Heading(if (room.hosts.size > 1) "Pause ${pausingService.name} on all hosts" else "Pause ${pausingService.name}")
                 if (isProtected) Caption("Active incident", Amber)
                 else Caption(if (room.hosts.size > 1) "Pause this check on all hosts. Choose a duration to review."
                     else "Choose a duration, then review the approval.")

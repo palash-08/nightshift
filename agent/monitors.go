@@ -36,13 +36,14 @@ const (
 	maxSystemdOutBytes  = 256
 	metricCacheTTL      = 2 * time.Second
 	probeTimeout        = 2 * time.Second
+	systemdProbeTimeout = 2500 * time.Millisecond
 	systemctlBin        = "/usr/bin/systemctl"
 	journalctlBin       = "/usr/bin/journalctl"
 )
 
 var (
-	unitNameRE   = regexp.MustCompile(`^[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service$`)
-	ansiEscapeRE = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	unitNameRE    = regexp.MustCompile(`^[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service$`)
+	ansiEscapeRE  = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 	allowedMounts = map[string]bool{
 		"/":     true,
 		"/home": true,
@@ -244,6 +245,7 @@ func configureSubprocess(cmd *exec.Cmd) {
 // metricSampler caches /proc and statfs readings briefly per metric so multiple rules share one kernel read.
 type metricSampler struct {
 	mu       sync.Mutex
+	cpuMu    sync.Mutex
 	cpuAt    time.Time
 	memAt    time.Time
 	diskAt   map[string]time.Time
@@ -328,47 +330,13 @@ func round1(v float64) float64 {
 }
 
 func (m *metricSampler) sample(ctx context.Context, metric, mount string) (float64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	now := time.Now()
 	switch metric {
 	case "cpu_percent":
-		if m.cpuAt.IsZero() || now.Sub(m.cpuAt) >= metricCacheTTL || !m.hasCPU {
-			t1, i1, err := readCPUTimes()
-			if err != nil {
-				return 0, err
-			}
-			if !m.hasCPU {
-				timer := time.NewTimer(150 * time.Millisecond)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return 0, ctx.Err()
-				case <-timer.C:
-				}
-				t2, i2, err := readCPUTimes()
-				if err != nil {
-					return 0, err
-				}
-				m.cpuTotal, m.cpuIdle, m.hasCPU = t2, i2, true
-				if t2 > t1 && i2 >= i1 {
-					dt := t2 - t1
-					di := min(i2-i1, dt)
-					m.cpuPct = round1(100 * float64(dt-di) / float64(dt))
-				}
-			} else if t1 > m.cpuTotal && i1 >= m.cpuIdle {
-				dt := t1 - m.cpuTotal
-				di := min(i1-m.cpuIdle, dt)
-				m.cpuPct = round1(100 * float64(dt-di) / float64(dt))
-				m.cpuTotal, m.cpuIdle = t1, i1
-			} else if t1 < m.cpuTotal || i1 < m.cpuIdle {
-				m.cpuTotal, m.cpuIdle = t1, i1
-			}
-			m.cpuAt = time.Now()
-		}
-		return m.cpuPct, nil
+		return m.sampleCPU(ctx)
 	case "memory_percent":
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		now := time.Now()
 		if m.memAt.IsZero() || now.Sub(m.memAt) >= metricCacheTTL {
 			pct, err := readMemoryPercent()
 			if err != nil {
@@ -379,6 +347,9 @@ func (m *metricSampler) sample(ctx context.Context, metric, mount string) (float
 		}
 		return m.memPct, nil
 	case "disk_percent":
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		now := time.Now()
 		if at, ok := m.diskAt[mount]; ok && now.Sub(at) < metricCacheTTL {
 			return m.diskPct[mount], nil
 		}
@@ -392,6 +363,66 @@ func (m *metricSampler) sample(ctx context.Context, metric, mount string) (float
 	default:
 		return 0, errors.New("unsupported metric")
 	}
+}
+
+func (m *metricSampler) sampleCPU(ctx context.Context) (float64, error) {
+	// Serialize CPU samples without holding mu during /proc reads or the
+	// initial 150ms sampling window, so memory/disk probes never block on it.
+	m.cpuMu.Lock()
+	defer m.cpuMu.Unlock()
+
+	m.mu.Lock()
+	now := time.Now()
+	if !m.cpuAt.IsZero() && now.Sub(m.cpuAt) < metricCacheTTL && m.hasCPU {
+		pct := m.cpuPct
+		m.mu.Unlock()
+		return pct, nil
+	}
+	hasCPU := m.hasCPU
+	prevTotal := m.cpuTotal
+	prevIdle := m.cpuIdle
+	prevPct := m.cpuPct
+	m.mu.Unlock()
+
+	t1, i1, err := readCPUTimes()
+	if err != nil {
+		return 0, err
+	}
+	total, idle, pct := prevTotal, prevIdle, prevPct
+	if !hasCPU {
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+			timer.Stop()
+		}
+		t2, i2, err := readCPUTimes()
+		if err != nil {
+			return 0, err
+		}
+		total, idle = t2, i2
+		if t2 > t1 && i2 >= i1 {
+			dt := t2 - t1
+			di := min(i2-i1, dt)
+			pct = round1(100 * float64(dt-di) / float64(dt))
+		}
+	} else if t1 > prevTotal && i1 >= prevIdle {
+		dt := t1 - prevTotal
+		di := min(i1-prevIdle, dt)
+		pct = round1(100 * float64(dt-di) / float64(dt))
+		total, idle = t1, i1
+	} else if t1 < prevTotal || i1 < prevIdle {
+		total, idle = t1, i1
+	}
+
+	m.mu.Lock()
+	m.cpuTotal, m.cpuIdle, m.hasCPU = total, idle, true
+	m.cpuPct = pct
+	m.cpuAt = time.Now()
+	m.mu.Unlock()
+	return pct, nil
 }
 
 type monitorRunner struct {
@@ -409,6 +440,7 @@ type monitorRunner struct {
 	inFlight      map[string]bool
 	results       map[string]monitorResult
 	prevHealthy   map[string]bool
+	logCaptured   map[string]bool
 	lastChecked   map[string]int64
 	specEpoch     map[string]uint64
 	nextEpoch     uint64
@@ -437,6 +469,7 @@ func newMonitorRunner(stderr io.Writer) *monitorRunner {
 		inFlight:    make(map[string]bool),
 		results:     make(map[string]monitorResult),
 		prevHealthy: make(map[string]bool),
+		logCaptured: make(map[string]bool),
 		lastChecked: make(map[string]int64),
 		specEpoch:   make(map[string]uint64),
 	}
@@ -505,12 +538,18 @@ func (r *monitorRunner) applyConfig(version int, list []monitorSpec) {
 			r.nextRun[spec.ID] = now
 			r.nextEpoch++
 			r.specEpoch[spec.ID] = r.nextEpoch
+			delete(r.logCaptured, spec.ID)
 			changed = true
 		}
 	}
 	for id := range r.results {
 		if _, ok := nextSpecs[id]; !ok {
 			delete(r.results, id)
+		}
+	}
+	for id := range r.logCaptured {
+		if _, ok := nextSpecs[id]; !ok {
+			delete(r.logCaptured, id)
 		}
 	}
 	for id := range r.nextRun {
@@ -639,7 +678,7 @@ func (r *monitorRunner) dispatchDue(ctx context.Context, sem chan struct{}, wg *
 			due = append(due, dueItem{
 				spec:     spec,
 				epoch:    r.specEpoch[id],
-				fetchLog: !hasPrev || ph,
+				fetchLog: !hasPrev || ph || !r.logCaptured[id],
 			})
 			if interval < earliest {
 				earliest = interval
@@ -657,12 +696,10 @@ func (r *monitorRunner) dispatchDue(ctx context.Context, sem chan struct{}, wg *
 			defer func() {
 				r.mu.Lock()
 				delete(r.inFlight, it.spec.ID)
-				_, stillPresent := r.specs[it.spec.ID]
-				needWake := stillPresent && r.specEpoch[it.spec.ID] != it.epoch
 				r.mu.Unlock()
-				if needWake {
-					r.wake()
-				}
+				// Wake the scheduler after every completion so queued probes can
+				// drain and overdue monitors re-dispatch immediately.
+				r.wake()
 			}()
 
 			select {
@@ -687,6 +724,15 @@ func (r *monitorRunner) dispatchDue(ctx context.Context, sem chan struct{}, wg *
 				r.lastChecked[res.ID] = nowMs
 				res.CheckedAt = nowMs
 				r.prevHealthy[res.ID] = res.Healthy
+				if res.Healthy {
+					delete(r.logCaptured, res.ID)
+				} else if it.fetchLog {
+					if res.Log != "" {
+						r.logCaptured[res.ID] = true
+					} else {
+						delete(r.logCaptured, res.ID)
+					}
+				}
 				r.results[res.ID] = res
 			}
 			r.mu.Unlock()
@@ -796,7 +842,7 @@ func (r *monitorRunner) probeSystemd(ctx context.Context, spec monitorSpec, fetc
 	if err != nil {
 		return monitorResult{ID: spec.ID, Healthy: false, Detail: "unknown"}
 	}
-	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	pctx, cancel := context.WithTimeout(ctx, systemdProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, systemctlPath, "--no-ask-password", "is-active", "--", spec.Target)
 	configureSubprocess(cmd)
@@ -816,15 +862,15 @@ func (r *monitorRunner) probeSystemd(ctx context.Context, spec monitorSpec, fetc
 		state = "unknown"
 	}
 	res := monitorResult{ID: spec.ID, Healthy: false, Detail: clampDetail(state)}
-	if fetchLog && state != "unknown" && ctx.Err() == nil {
+	// systemctl and journalctl share one deadline so a slow failing probe cannot
+	// exceed the report interval or stack two full timeouts.
+	if fetchLog && state != "unknown" && pctx.Err() == nil {
 		journalctlPath, err := resolveBinary(journalctlBin, "journalctl")
 		if err != nil {
 			return res
 		}
-		lctx, lcancel := context.WithTimeout(ctx, probeTimeout)
-		defer lcancel()
 		lbuf := &boundedWriter{limit: maxRawLogBytes}
-		jcmd := exec.CommandContext(lctx, journalctlPath, "--unit="+spec.Target, "-n", "15", "--no-pager", "-o", "cat")
+		jcmd := exec.CommandContext(pctx, journalctlPath, "--unit="+spec.Target, "-n", "15", "--no-pager", "-o", "cat")
 		configureSubprocess(jcmd)
 		jcmd.Stdout = lbuf
 		if err := jcmd.Run(); err == nil && lbuf.buf.Len() > 0 {

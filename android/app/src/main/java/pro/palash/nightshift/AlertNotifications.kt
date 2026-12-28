@@ -40,7 +40,7 @@ class AlertNotifications(context: Context) {
     fun fullScreenAllowed() = Build.VERSION.SDK_INT < 34 ||
         runCatching { manager?.canUseFullScreenIntent() == true }.getOrDefault(false)
 
-    fun ongoing(connected: Boolean): Notification {
+    fun ongoing(connected: Boolean, polling: Boolean = false): Notification {
         ensureChannels()
         val stopIntent = Intent(context, AlertService::class.java).setAction(AlertService.STOP)
         val stopPendingIntent = PendingIntent.getService(
@@ -59,8 +59,12 @@ class AlertNotifications(context: Context) {
             .setSmallIcon(R.drawable.ic_alert)
             .setContentTitle("Nightshift alerts")
             .setContentText(
-                if (connected) "Connected for incoming alerts."
-                else "Reconnecting for incoming alerts."
+                when {
+                    polling && connected -> "Polling every 30s for incoming alerts."
+                    polling -> "Polling paused. Retrying in 30s."
+                    connected -> "Connected for incoming alerts."
+                    else -> "Reconnecting for incoming alerts."
+                }
             )
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

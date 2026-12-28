@@ -44,6 +44,7 @@ from .monitors import (
     MonitorSpec,
     fallback_monitor_intent,
     find_monitor_match,
+    is_monitor_question,
     is_unsafe_monitor_prompt,
     looks_like_monitor_request,
     redact_fields,
@@ -51,8 +52,8 @@ from .monitors import (
     sanitize_host_id,
     sanitize_log,
 )
-from .prism_gate import classify, classify_monitor_action, normalize
-from .room import API_ERRORS, Room, report_failure
+from .prism_gate import Decision, classify, classify_monitor_action, normalize
+from .room import API_ERRORS, Room, classify_with_timeout, report_failure
 from .speech import concise, fleet_summary
 
 logger = logging.getLogger(__name__)
@@ -266,9 +267,10 @@ def _new_monitor_state():
         "failures": 0,
         "successes": 0,
         "last_seen": None,
-        "last_alert": 0.0,
+        "last_alert": None,
+        "suppressed": None,
         "checked_at": None,
-        "log": "",
+        "error_indicator": "",
         "incident_id": None,
     }
 
@@ -282,6 +284,28 @@ def _describe_spec(spec: MonitorSpec) -> str:
         }[spec.target]
         return f"{label} < {spec.threshold:g}%"
     return spec.target
+
+
+def _error_indicator(detail: str, log: str) -> str:
+    """Only return fixed categories or a validated status code, never journal text."""
+    if re.fullmatch(r"HTTP [45]\d\d", detail, re.ASCII):
+        return detail
+    evidence = (detail + " " + sanitize_log(log)).lower()
+    for category in (
+        "out of memory",
+        "permission denied",
+        "connection refused",
+        "timed out",
+        "timeout",
+        "port closed",
+        "unreachable",
+        "inactive",
+        "failed",
+        "error",
+    ):
+        if category in evidence:
+            return category
+    return "probe failure"
 
 
 def _add_scope(spec: MonitorSpec) -> str:
@@ -308,6 +332,7 @@ def atomic(method):
         draft._staged = True
         draft.listeners = set()
         draft.monitors = self.monitors.copy()
+        draft.resume_config_version = self.resume_config_version.copy()
         draft.pauses = self.pauses.copy()
         draft.hosts = {k: v.copy() for k, v in self.hosts.items()}
         draft.monitor_states = {k: v.copy() for k, v in self.monitor_states.items()}
@@ -374,6 +399,12 @@ class MonitorRoom(Room):
     def __init__(self, provider, settings):
         super().__init__(provider)
         self.settings = settings
+        self.watch_ready = True
+        self.watch_failures = 0
+        self.last_resolved = None
+        self.cooldown_sec = max(
+            0, int(os.getenv("NIGHTSHIFT_ALERT_COOLDOWN_SEC", DEFAULT_COOLDOWN_SEC))
+        )
         self.db = open_database(settings.database)
         self.db.executescript("""
           CREATE TABLE IF NOT EXISTS incidents(
@@ -438,6 +469,10 @@ class MonitorRoom(Room):
                 self.db.execute(
                     "ALTER TABLE monitors ADD COLUMN pause_gen INTEGER NOT NULL DEFAULT 0"
                 )
+            if "resume_config_version" not in cols:
+                self.db.execute(
+                    "ALTER TABLE monitors ADD COLUMN resume_config_version INTEGER NOT NULL DEFAULT 0"
+                )
             if "unpause_at" not in cols:
                 self.db.execute("ALTER TABLE monitors ADD COLUMN unpause_at INTEGER")
                 # Before the migration the only durable snooze deadline was
@@ -468,10 +503,12 @@ class MonitorRoom(Room):
             json.loads(meta.get("latest_briefing", "null"))
         )
         self.monitors: dict[str, MonitorSpec] = {}
+        self.resume_config_version: dict[str, int] = {}
         self.pauses: dict[str, tuple[int, int | None]] = {}
         self.monitor_states: dict[tuple[str, str], dict] = {}
         for row in self.db.execute(
-            "SELECT id,name,kind,target,interval,threshold,mount,paused,pause_gen,unpause_at FROM monitors ORDER BY created_at ASC"
+            "SELECT id,name,kind,target,interval,threshold,mount,paused,pause_gen,"
+            "unpause_at,resume_config_version FROM monitors ORDER BY created_at ASC"
         ):
             spec = MonitorSpec(
                 id=row[0],
@@ -485,6 +522,7 @@ class MonitorRoom(Room):
             )
             self.monitors[spec.id] = spec
             self.pauses[spec.id] = (row[8], row[9])
+            self.resume_config_version[spec.id] = row[10]
 
         previous = self.db.execute(
             "SELECT id, attempted, monitor_id, host_id, kind FROM incidents WHERE closed IS NULL ORDER BY opened DESC LIMIT 1"
@@ -531,6 +569,13 @@ class MonitorRoom(Room):
         self.host_summary: dict | None = None
         self._last_revision_key = None
         if previous:
+            if self.active_monitor_id in self.monitors:
+                state = _new_monitor_state()
+                # Bound the wait for first evidence even if the agent never reconnects.
+                state["last_seen"] = time.monotonic()
+                self.monitor_states[(self.incident_host_id, self.active_monitor_id)] = (
+                    state
+                )
             self.ring(
                 "Controller restarted during an incident. Waiting for fresh evidence."
             )
@@ -546,29 +591,35 @@ class MonitorRoom(Room):
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
 
     def _revision_key(self):
+        # Only changes that could invalidate an operator action advance revision.
+        # Every publication (including passive telemetry) still advances snapshot_seq.
+        active = self.monitor_states.get(
+            (self.incident_host_id, self.active_monitor_id), {}
+        )
+        owner = self.hosts.get(self.incident_host_id, {})
         return (
             self.incident,
             self.phase,
-            self.pending,
-            self.decision,
-            self.transcript,
+            self.pending["id"] if self.pending else None,
             self.config_version,
-            self.reminder,
-            self.detective,
+            tuple(self.pauses.items()),
             self.attempted,
-            self.brief,
-            self.triage,
             self.eligible,
-            tuple((key, st["status"]) for key, st in self.monitor_states.items()),
+            self._evidence(self.sample, self.incident),
+            owner.get("offline", False),
+            self._evidence(owner.get("sample"), self.incident)
+            if self.incident_kind in {"worker", "heartbeat"}
+            else None,
             tuple(
-                (
-                    host,
-                    entry.get("offline", False),
-                    entry["sample"].healthy,
-                    entry["sample"].stopped,
-                    entry["base_probe"],
+                active.get(k)
+                for k in (
+                    "status",
+                    "detail",
+                    "value",
+                    "error_indicator",
+                    "failures",
+                    "successes",
                 )
-                for host, entry in self.hosts.items()
             ),
         )
 
@@ -778,6 +829,7 @@ class MonitorRoom(Room):
             else owner
         )
         data.update(
+            last_resolved=self.last_resolved,
             incident_kind=self.incident_kind,
             incident_host_id=self.incident_host_id,
             monitor={
@@ -797,6 +849,15 @@ class MonitorRoom(Room):
                 "attempted": self.attempted,
                 "config_version": self.config_version,
                 "count": len(self.monitors),
+                "suppressed_failures": (
+                    sum(
+                        bool(st.get("suppressed"))
+                        for st in self.monitor_states.values()
+                    )
+                    + sum(
+                        bool(entry.get("suppressed")) for entry in self.hosts.values()
+                    )
+                ),
                 "base_probe": base_active,
                 "active_monitor_id": self.active_monitor_id if self.incident else None,
             },
@@ -832,7 +893,9 @@ class MonitorRoom(Room):
         if spec:
             state = self.monitor_states.get((host, spec.id), {})
             if state.get("status") != "critical":
-                return "The incident is still open. Check Monitors for the latest reading."
+                return (
+                    "The incident is still open. Check Monitors for the latest reading."
+                )
             return concise(
                 f"The {spec.name} check is failing on {host}. See Monitors for details.",
                 "A monitored check is failing. See Monitors for details.",
@@ -858,11 +921,15 @@ class MonitorRoom(Room):
         if spec:
             st = self.monitor_states.get((host, spec.id)) or _new_monitor_state()
             parts = [
-                f"Read-only {spec.kind} monitor '{spec.name}' targeting {_describe_spec(spec)}: {st['detail']}.",
+                f"Read-only {spec.kind} monitor '{spec.name}'.",
                 f"Status: {st['status']}. Consecutive failures: {st['failures']}. Managed restart unavailable.",
             ]
-            if st["log"]:
-                parts.append(f"Recent sanitized log snippet: {st['log']}")
+            if spec.kind == "metric" and st["value"] is not None:
+                parts.append(
+                    f"{_describe_spec(spec)} required, observed {st['value']:g}%."
+                )
+            if st["status"] == "critical":
+                parts.append(f"Error indicator: {st['error_indicator']}.")
             return redact_secrets(" ".join(parts))
         if not sample.base_probe:
             return self.host_facts()
@@ -876,6 +943,7 @@ class MonitorRoom(Room):
 
     @atomic
     def begin(self, monitor_id=BASE_MONITOR_ID, host_id=None, kind=None):
+        self.last_resolved = None
         self.incident = uuid4().hex
         self.incident_host_id = host_id or self.primary_host_id
         self.incident_kind = kind or (
@@ -886,7 +954,12 @@ class MonitorRoom(Room):
         self.active_monitor_id = monitor_id
         self.transcript = []
         self.attempted = False
-        self.decision = self.pending = self.delivered = self.request = None
+        if self.pending:
+            self._finish_approval()
+            self.log("Previous approval cancelled · new incident")
+        else:
+            self.decision = None
+        self.delivered = self.request = None
         self.triage = "Probe"
         self.db.execute(
             "INSERT INTO incidents(id,opened,monitor_id,host_id,kind) VALUES (?,?,?,?,?)",
@@ -909,7 +982,7 @@ class MonitorRoom(Room):
         )
 
     @atomic
-    def _close_incident(self, reason: str):
+    def _close_incident(self, reason: str, *, recovered=True):
         mid = self.active_monitor_id
         self.db.execute(
             "UPDATE incidents SET closed=? WHERE id=?", (time.time(), self.incident)
@@ -918,21 +991,33 @@ class MonitorRoom(Room):
         state = self.monitor_states.get((self.incident_host_id, mid))
         if state:
             state["incident_id"] = None
-        self.log(reason, "safe")
-        self.line("Three checks passed. Service restored.")
+        self.log(reason, "safe" if recovered else "info")
+        if recovered:
+            spec = self.monitors.get(mid)
+            self.last_resolved = {
+                "name": spec.name
+                if spec
+                else ("Heartbeat" if self.incident_kind == "heartbeat" else "Worker"),
+                "host_id": self.incident_host_id,
+            }
+            self.line("Three checks passed. Service restored.")
+        else:
+            self.line(reason)
+        self._finish_approval()
         self.incident = self.incident_host_id = self.incident_kind = None
-        self.pending = self.request = self.detective = None
+        self.request = self.detective = None
         self.active_monitor_id = BASE_MONITOR_ID
         self.reminder = None
         self.reminder_count = 0
-        self.phase = "recovered"
+        self.phase = "recovered" if recovered else "standby"
 
     @atomic
     def ring(self, brief):
         self.phase = "ringing"
         self.brief = redact_secrets(brief)
         self.triage = self.triage or "Probe"
-        self.request = self.pending = self.reminder = None
+        self._finish_approval()
+        self.request = self.reminder = None
         self.log(self.brief, "block")
         self._emit_ringing()
 
@@ -964,6 +1049,7 @@ class MonitorRoom(Room):
             report.boot_id,
             incident,
             report.base_probe,
+            report.managed,
             report.stopped,
             report.healthy,
             report.detail,
@@ -999,10 +1085,12 @@ class MonitorRoom(Room):
         fallback = self._incident_summary()
         self.brief = concise(plan.brief, fallback) if plan else fallback
         self.triage = (
-            "DeepSeek V4.1 Flash" if plan and self.brief == plan.brief else "Probe fallback"
+            "DeepSeek V4.1 Flash"
+            if plan and self.brief == plan.brief
+            else "Probe fallback"
         )
         if verdict:
-            self.decision = vars(verdict)
+            self.decision = {**vars(verdict), "outcome": "blocked"}
         recent = (
             self.db.execute(
                 "SELECT 1 FROM incidents WHERE attempted>?", (time.time() - 900,)
@@ -1021,6 +1109,7 @@ class MonitorRoom(Room):
             and verdict.action == "restart_worker"
             and verdict.probabilities["confirm"] >= 0.7
         ):
+            self.decision = {**vars(verdict), "outcome": "approved"}
             self.log(self.brief)
             self.queue("Policy pre-authorized one restart")
         else:
@@ -1038,12 +1127,6 @@ class MonitorRoom(Room):
         self.log(reason, "confirm")
 
     def _start_investigation(self, report, monitor_id):
-        if (
-            self.pending
-            and self.pending.get("kind") == "monitor"
-            and self.pending.get("monitor_id") == monitor_id
-        ):
-            self.pending = None
         self.begin(monitor_id, report.host_id)
         self.phase = "investigating"
         facts = self.facts()
@@ -1055,15 +1138,25 @@ class MonitorRoom(Room):
 
     def _verify(self, successes, reason):
         self.phase = "verifying"
-        self.pending = self.request = self.reminder = None
+        self._finish_approval()
+        self.request = self.reminder = None
         if successes >= 3:
             self._close_incident(reason)
+
+    def _suppress(self, state, host, name, reason):
+        if state.get("suppressed") != reason:
+            state["suppressed"] = reason
+            self.log(f"Alert suppressed · {host} · {name} · {reason}", "block")
 
     def _process_monitor_results(self, report: Report, now_mono: float):
         now_wall = time.time()
         for res in report.monitors:
             spec = self.monitors.get(res.id)
-            if not spec or spec.paused:
+            if (
+                not spec
+                or spec.paused
+                or report.config_version < self.resume_config_version.get(res.id, 0)
+            ):
                 continue
             key = report.host_id, res.id
             st = self.monitor_states.setdefault(key, _new_monitor_state())
@@ -1074,7 +1167,9 @@ class MonitorRoom(Room):
                 checked_at=res.checked_at,
                 detail=redact_secrets(res.detail),
                 value=res.value,
-                log="" if res.healthy else (sanitize_log(res.log) or st["log"]),
+                error_indicator=""
+                if res.healthy
+                else _error_indicator(res.detail, res.log),
             )
             fail_limit = (
                 3 if spec.kind == "metric" and spec.target == "cpu_percent" else 2
@@ -1084,6 +1179,7 @@ class MonitorRoom(Room):
                 self.active_monitor_id,
             )
             if res.healthy:
+                st["suppressed"] = None
                 st["failures"] = 0
                 st["successes"] = min(3, st["successes"] + 1)
                 st["status"] = "healthy"
@@ -1099,10 +1195,19 @@ class MonitorRoom(Room):
                     continue
                 if owns and self.phase == "verifying":
                     self.ring(f"{spec.name} is failing again. Please investigate.")
+                elif owns:
+                    continue
+                elif self.incident:
+                    self._suppress(
+                        st, report.host_id, spec.name, "another incident is open"
+                    )
                 elif (
-                    not self.incident
-                    and now_wall - st["last_alert"] >= DEFAULT_COOLDOWN_SEC
+                    st["last_alert"] is not None
+                    and now_wall - st["last_alert"] < self.cooldown_sec
                 ):
+                    self._suppress(st, report.host_id, spec.name, "alert cooldown")
+                else:
+                    st["suppressed"] = None
                     st["last_alert"] = now_wall
                     self._start_investigation(report, res.id)
                     st["incident_id"] = self.incident
@@ -1116,7 +1221,16 @@ class MonitorRoom(Room):
             if not previous.get("offline"):
                 self.disconnect(host)
         elif previous and previous["boot_id"] != report.boot_id:
-            raise HTTPException(409, "Another agent is active on this host")
+            logger.warning(
+                '{"event":"agent_boot_conflict","host":"%s","retry_after":3,"timeout":%d}',
+                host,
+                HEARTBEAT_TIMEOUT,
+            )
+            raise HTTPException(
+                409,
+                "Another agent is active on this host. Retry after heartbeat timeout.",
+                headers={"Retry-After": "3"},
+            )
         self.expire()
         if self.primary_host_id is None:
             self.primary_host_id = host
@@ -1141,10 +1255,21 @@ class MonitorRoom(Room):
             "boot_id": report.boot_id,
             "failures": previous.get("failures", 0),
             "successes": previous.get("successes", 0),
+            "suppressed": previous.get("suppressed") if report.base_probe else None,
         }
         if host == self.primary_host_id:
             self.boot_id, self.sample, self.last_seen = report.boot_id, report, now
             self.host_summary = summary
+            if not report.base_probe:
+                self.failures = self.successes = 0
+        if (
+            self.incident_host_id == host
+            and self.incident_kind == "worker"
+            and not report.base_probe
+        ):
+            self._close_incident(
+                "Base probe disabled; worker health no longer probed", recovered=False
+            )
         if self._evidence(old, self.incident) != self._evidence(report, self.incident):
             entry["successes"] = 0
             if (
@@ -1157,7 +1282,7 @@ class MonitorRoom(Room):
                 entry["failures"] = 0
             if self.incident_host_id == host and self.incident_kind == "worker":
                 if self.pending and self.pending.get("kind") != "monitor":
-                    self.pending = None
+                    self._finish_approval()
                 if self.request:
                     self.request = None
                     if not report.healthy:
@@ -1165,7 +1290,9 @@ class MonitorRoom(Room):
         heartbeat = self.incident_host_id == host and self.incident_kind == "heartbeat"
         action = None
         if heartbeat or report.base_probe:
-            healthy = report.healthy
+            healthy = report.healthy if report.base_probe else True
+            if healthy:
+                entry["suppressed"] = None
             entry["successes"] = min(3, entry["successes"] + 1) if healthy else 0
             entry["failures"] = 0 if healthy else min(2, entry["failures"] + 1)
             if host == self.primary_host_id:
@@ -1180,7 +1307,10 @@ class MonitorRoom(Room):
                 )
             elif not healthy and entry["failures"] >= 2:
                 if not self.incident:
+                    entry["suppressed"] = None
                     self._start_investigation(report, BASE_MONITOR_ID)
+                elif not owns:
+                    self._suppress(entry, host, "Worker", "another incident is open")
                 elif owns and self.phase == "verifying" and not self.request:
                     self.ring("The service is still failing. Please investigate.")
             if self.request and owns and host == self.primary_host_id:
@@ -1223,9 +1353,27 @@ class MonitorRoom(Room):
 
     async def watch(self):
         while True:
-            await asyncio.sleep(1)
-            async with self.lock:
-                self._watch_tick()
+            await asyncio.sleep(min(2**self.watch_failures, 8))
+            try:
+                async with self.lock:
+                    self._watch_tick()
+            except Exception as exc:  # noqa: BLE001 - supervise the entire atomic tick
+                # The tick is atomic. Retry transient database and OS errors, and
+                # bound unexpected failures too. Cancellation propagates normally.
+                self.watch_failures += 1
+                logger.error(
+                    '{"event":"watch_failed","error":"%s","consecutive":%d}',
+                    type(exc).__name__,
+                    self.watch_failures,
+                )
+                if self.watch_failures >= 5:
+                    self.watch_ready = False
+                    logger.critical('{"event":"watch_restart_required"}')
+                    # systemd uses Restart=on-failure. A normal shutdown exits zero.
+                    os._exit(1)
+                    return
+            else:
+                self.watch_failures = 0
 
     @atomic
     def _watch_tick(self):
@@ -1240,18 +1388,30 @@ class MonitorRoom(Room):
         for (host, mid), st in self.monitor_states.items():
             if (
                 st["last_seen"] is not None
-                and not self.hosts[host].get("offline")
+                and (
+                    not self.hosts.get(host, {}).get("offline")
+                    or (host, mid) == (self.incident_host_id, self.active_monitor_id)
+                )
                 and (st["status"] != "unknown" or st["detail"] != "Stale sample")
                 and now - st["last_seen"] > max(45, self.monitors[mid].interval * 3)
             ):
                 st.update(
                     status="unknown",
                     detail="Stale sample",
+                    suppressed=None,
                     value=None,
                     failures=0,
                     successes=0,
-                    log="",
+                    error_indicator="",
                 )
+                if (host, mid) == (
+                    self.incident_host_id,
+                    self.active_monitor_id,
+                ) and self.phase == "verifying":
+                    self.ring(
+                        "Monitor samples stopped. Evidence is missing, so recovery "
+                        "cannot be verified. Reset to close without claiming recovery."
+                    )
                 stale = True
         if stale:
             self.publish()
@@ -1277,7 +1437,7 @@ class MonitorRoom(Room):
     def _prune(self, now):
         self.db.execute(
             "DELETE FROM outbox WHERE created_at < ? OR seq <= "
-            "(SELECT seq FROM outbox ORDER BY seq DESC LIMIT 1 OFFSET 1000)",
+            "(SELECT seq FROM outbox ORDER BY seq DESC LIMIT 1 OFFSET 5000)",
             (now - 7 * 86400,),
         )
         self.db.execute(
@@ -1294,7 +1454,7 @@ class MonitorRoom(Room):
     def disconnect(self, host=None):
         host = host or self.primary_host_id
         entry = self.hosts[host]
-        entry.update(offline=True, failures=0, successes=0)
+        entry.update(offline=True, failures=0, successes=0, suppressed=None)
         if host == self.primary_host_id:
             self.sample = self.boot_id = self.host_summary = None
             self.failures = self.successes = 0
@@ -1303,10 +1463,11 @@ class MonitorRoom(Room):
                 st.update(
                     status="unknown",
                     detail="Heartbeat lost",
+                    suppressed=None,
                     value=None,
                     failures=0,
                     successes=0,
-                    log="",
+                    error_indicator="",
                 )
         if not self.incident:
             if entry["base_probe"]:
@@ -1328,7 +1489,7 @@ class MonitorRoom(Room):
             raise HTTPException(403, "Prism safety gate requires SARVAM_API_KEY.")
         try:
             verdict = await asyncio.wait_for(
-                classify_monitor_action(action, request, self.provider, scope), 10
+                classify_monitor_action(action, request, self.provider, scope), 8
             )
         except API_ERRORS:
             report_failure("prism")
@@ -1338,6 +1499,19 @@ class MonitorRoom(Room):
                 403, "Prism could not approve this request. Nothing changed."
             )
         return verdict
+
+    async def _authorize_change(self, action, request, scope, revision):
+        try:
+            return await self._authorize(action, request, scope)
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            async with self.lock:
+                self.expire()
+                # A delayed veto must never cancel a newer operator's approval.
+                self.check_revision(revision)
+                result = self._respond(request, "blocked", exc.detail)
+            raise HTTPException(403, result["reply"]) from None
 
     async def add_monitor(
         self, data: MonitorRequest, *, prompt=None, revision=None
@@ -1354,13 +1528,17 @@ class MonitorRoom(Room):
         async with self.lock:
             self.expire()
             self.check_revision(revision)
+            if self.pending and revision is None:
+                raise HTTPException(409, "Approval pending. Check the latest state.")
             self._validate_new_monitor(spec)
             revision = self.revision
         request = (
             prompt
             or f"Add {spec.kind} monitor {spec.name} for {_describe_spec(spec)} every {spec.interval}s"
         )
-        verdict = await self._authorize("add_monitor", request, _add_scope(spec))
+        verdict = await self._authorize_change(
+            "add_monitor", request, _add_scope(spec), revision
+        )
         async with self.lock:
             self.expire()
             self.check_revision(revision)
@@ -1392,7 +1570,7 @@ class MonitorRoom(Room):
                 else f"{verb} monitor {spec.name}"
             )
             scope = f"{label}. Only edits the Nightshift check. No underlying service or data is changed."
-        verdict = await self._authorize(action, prompt or label, scope)
+        verdict = await self._authorize_change(action, prompt or label, scope, revision)
         async with self.lock:
             self.expire()
             self.check_revision(revision)
@@ -1403,8 +1581,8 @@ class MonitorRoom(Room):
     @atomic
     def _commit_monitor(self, spec, verdict, request, label=None, duration_sec=0):
         action = verdict.action
-        self.pending = None
-        self.decision = vars(verdict)
+        self._finish_approval()
+        self.decision = {**vars(verdict), "outcome": "safe"}
         self.line(request, "You")
         if action == "add_monitor":
             reply = self._add_monitor_spec(spec)
@@ -1412,6 +1590,7 @@ class MonitorRoom(Room):
             reply = self._apply_pause_monitor(spec.id, False)
         else:
             self._protect_active(spec.id)
+            self.decision = {**vars(verdict), "outcome": "pending"}
             self.pending = {
                 "id": uuid4().hex,
                 "kind": "monitor",
@@ -1486,6 +1665,7 @@ class MonitorRoom(Room):
         if not spec:
             return "That monitor was already removed."
         self.pauses.pop(monitor_id)
+        self.resume_config_version.pop(monitor_id, None)
         self.monitor_states = {
             key: st for key, st in self.monitor_states.items() if key[1] != monitor_id
         }
@@ -1527,9 +1707,19 @@ class MonitorRoom(Room):
         )
         if deadline is not None and deadline == previous_deadline:
             deadline += 1
+        self._bump_config_version()
+        if not paused:
+            self.resume_config_version[monitor_id] = self.config_version
         self.db.execute(
-            "UPDATE monitors SET paused=?, pause_gen=?, unpause_at=? WHERE id=?",
-            (int(paused), generation, deadline, monitor_id),
+            "UPDATE monitors SET paused=?, pause_gen=?, unpause_at=?, "
+            "resume_config_version=? WHERE id=?",
+            (
+                int(paused),
+                generation,
+                deadline,
+                self.resume_config_version.get(monitor_id, 0),
+                monitor_id,
+            ),
         )
         self.monitors[monitor_id] = spec.model_copy(update={"paused": paused})
         self.pauses[monitor_id] = (generation, deadline)
@@ -1539,7 +1729,6 @@ class MonitorRoom(Room):
                     _new_monitor_state(),
                     checked_at=None if not paused else st["checked_at"],
                 )
-        self._bump_config_version()
         payload = {"name": spec.name, "pause_gen": generation}
         if deadline:
             payload.update(duration_sec=duration_sec, unpause_at=deadline)
@@ -1776,7 +1965,8 @@ class MonitorRoom(Room):
                 parts.append(f"Top RAM processes: {top_mem}.")
         if self.monitors:
             mons = ", ".join(
-                f"{m['name']} ({m['detail']})" for m in self._monitor_views()
+                f"{m['name']} ({'paused' if m['paused'] else m['status']})"
+                for m in self._monitor_views()
             )
             parts.append(f"Configured monitors: {mons}.")
         else:
@@ -1851,7 +2041,7 @@ class MonitorRoom(Room):
         text = await reasoning.briefing(self.provider, facts, lang)
         async with self.lock:
             self.expire()
-            if revision != self.revision:
+            if revision != self.revision or not concise(text, "", briefing=True):
                 text = reasoning.briefing_fallback(self._briefing_facts(), lang)
             return self._store_briefing(text, lang, prompt)
 
@@ -1882,7 +2072,7 @@ class MonitorRoom(Room):
             return "No dynamic monitors configured yet."
         items = []
         for m in self._monitor_views():
-            state = "paused" if m["paused"] else m["detail"]
+            state = "paused" if m["paused"] else m["status"]
             prefix = f"{m['host_id']} · " if len(self.hosts) > 1 else ""
             items.append(f"{prefix}{m['name']} ({state})")
         return f"Watching {len(items)}: " + ", ".join(items) + "."
@@ -1902,23 +2092,30 @@ class MonitorRoom(Room):
                     "blocked",
                     "I blocked that request. I can only manage read-only monitors.",
                 )
-        parsed = None
-        if self.provider:
+            if is_monitor_question(raw):
+                return None
+        # Resolve explicit commands locally first. A model must not pick one of
+        # several partial matches or reinterpret a status question as a change.
+        parsed = fallback_monitor_intent(raw, specs)
+        if not parsed and self.provider:
             try:
                 parsed = await asyncio.wait_for(
                     reasoning.parse_monitor_intent(
                         self.provider, raw, [m.agent_dict() for m in specs]
                     ),
-                    10,
+                    8,
                 )
             except API_ERRORS:
                 report_failure("parse_monitor_intent")
         if not parsed or parsed["intent"] == "none":
-            parsed = fallback_monitor_intent(raw, specs)
-        if not parsed or parsed["intent"] == "none":
             return None
         intent = parsed["intent"]
         if intent == "add_monitor":
+            if not re.search(
+                r"(?i)\b(?:watch|monitor|track|add|alert|notify|dekh|nazar)\b|देख|नज़र|जोड़",
+                raw,
+            ):
+                return None
             try:
                 data = MonitorRequest(
                     name=parsed.get("name") or parsed.get("target") or "Monitor",
@@ -1940,7 +2137,11 @@ class MonitorRoom(Room):
                 specs, parsed.get("name") or raw
             )
             if not match:
-                return self._respond(raw, intent, "I couldn't find a matching monitor.")
+                return self._respond(
+                    raw,
+                    intent,
+                    "I couldn't identify a single monitor. Use its exact name or ID.",
+                )
         return await self.request_monitor_change(
             match.id, intent, revision, parsed.get("duration_sec", 0), prompt=raw
         )
@@ -1982,7 +2183,9 @@ class MonitorRoom(Room):
             transcript = self.transcript
             can_answer = bool(in_call or self.hosts or self.monitors)
             scenario = "worker_down" if self.incident else "nginx_502"
-        verdict = await classify(scenario, text, self.provider) if in_call else None
+        verdict = None
+        if in_call and not is_monitor_question(text):
+            verdict = await classify_with_timeout(scenario, text, self.provider)
         reply = (
             facts
             if can_answer
@@ -1992,7 +2195,7 @@ class MonitorRoom(Room):
         if self.provider and can_answer and (not verdict or verdict.tier == "safe"):
             try:
                 reply = await asyncio.wait_for(
-                    reasoning.answer(self.provider, facts, transcript, text), 8
+                    reasoning.answer(self.provider, facts, transcript, text), 7
                 )
                 spoken = concise(reply, fallback)
             except API_ERRORS:
@@ -2005,11 +2208,13 @@ class MonitorRoom(Room):
     @atomic
     def _respond(self, text, intent, reply, verdict=None, *, spoken=None):
         self.line(text, "You")
-        self.decision = vars(verdict) if verdict else None
+        approval = False
         if verdict:
-            self.pending = None
             self.log(f"{verdict.source} · {text}", verdict.tier)
             if verdict.tier == "confirm" and self.eligible:
+                self._finish_approval()
+                approval = True
+                self.decision = {**vars(verdict), "outcome": "pending"}
                 self.pending = {
                     "id": uuid4().hex,
                     "action": "restart_worker",
@@ -2020,20 +2225,40 @@ class MonitorRoom(Room):
                     "Restart the demo worker? Say confirm or cancel within 45 seconds."
                 )
             elif verdict.tier != "safe":
+                intent = "blocked"
                 reply = "I can't do that. Ask for status or manage a monitor."
         else:
             self.log(
                 f"{intent} · {redact_secrets(text)[:80]}",
                 "block" if intent == "blocked" else "safe",
             )
+        # Questions, lists and briefings keep an existing approval and its
+        # original deadline. A blocked command always invalidates it.
+        if intent == "blocked":
+            spoken = reply
+            if self.pending:
+                self._finish_approval()
+                self.log("Previous approval cancelled · blocked request", "block")
+                reply += " The previous approval was cancelled."
+                spoken = "Request blocked. The previous approval was cancelled."
+            self.decision = {
+                **vars(verdict or Decision("block", None)),
+                "tier": "block",
+                "outcome": "blocked",
+            }
+        elif not self.pending:
+            self.decision = {
+                **vars(verdict or Decision("safe", "inspect")),
+                "outcome": "safe",
+            }
         if intent == "list_monitors" and self.monitors:
             count = len(self.monitors)
             noun = "monitor" if count == 1 else "monitors"
             spoken = f"You have {count} configured {noun}. The full list is on screen."
-        if verdict and verdict.tier != "safe":
+        if approval:
             # Always speak the actual decision, never the proposed status summary.
             spoken = reply
-        self.line(reply, spoken=spoken, approval=bool(verdict and self.pending))
+        self.line(reply, spoken=spoken, approval=approval)
         self.publish()
         return {
             "handled": True,
@@ -2045,8 +2270,8 @@ class MonitorRoom(Room):
     def resolve(self, approve):
         pending = self.pending
         if pending and pending.get("kind") == "monitor":
-            self.pending = None
             if not approve:
+                self._finish_approval("denied")
                 self.log("Monitor change denied", "block")
                 self.line("Cancelled. Monitor unchanged.")
                 return
@@ -2064,23 +2289,30 @@ class MonitorRoom(Room):
             except HTTPException as exc:
                 if exc.status_code != 409 or not self._staged:
                     raise
+                self._finish_approval()
                 self.log("Approval cancelled · active incident", "block")
                 self.line("That monitor has an active incident. Nothing changed.")
                 self._pending_error = exc
                 return
+            self._finish_approval("approved")
             self.line(reply)
             return
         if not approve:
             return super().resolve(False)
-        self.pending = None
         if self.eligible:
+            self._finish_approval("approved")
             self.queue("Operator approved a restart")
         else:
+            self._finish_approval()
             self.line("Conditions changed. No restart was issued.")
 
     async def say(self, event):
         text = event.value.strip()
-        if looks_like_monitor_request(text):
+        if (
+            looks_like_monitor_request(text)
+            or is_unsafe_monitor_prompt(text)
+            or redact_secrets(text) != text
+        ):
             result = await self.handle_monitor_prompt(text, event.revision)
             if result:
                 return result["snapshot"]
@@ -2100,7 +2332,26 @@ class MonitorRoom(Room):
     @atomic
     def _apply_event_tx(self, event):
         if event.kind == "reset" and self.phase != "recovered":
-            raise HTTPException(409, "Live monitoring is enabled")
+            state = self.monitor_states.get(
+                (self.incident_host_id, self.active_monitor_id)
+            )
+            if not (
+                self.incident
+                and self.incident_kind == "monitor"
+                and (
+                    self.active_monitor_id not in self.monitors
+                    or (
+                        state
+                        and state["status"] == "unknown"
+                        and state["detail"] == "Stale sample"
+                    )
+                )
+            ):
+                raise HTTPException(409, "Live monitoring is enabled")
+            self._close_incident(
+                "Manual close · evidence missing (recovery not claimed)",
+                recovered=False,
+            )
         before = self.phase
         if before == "ringing" and event.kind in {"answer", "hangup"}:
             self.reminder = None
@@ -2119,6 +2370,7 @@ class MonitorRoom(Room):
         if not hasattr(self, "db"):
             return super().reset()
         self.phase = "standby"
+        self.last_resolved = None
         self.pending = None
         self.transcript = []
         self.decision = self.triage = None

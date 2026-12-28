@@ -280,10 +280,11 @@ internal fun FilterStrip(options: List<Pair<String, Int>>, selectedIndex: Int, o
             Column(Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
                 .background(if (active) Chip else Color.Transparent)
                 .semantics { selected = active }.clickable(role = Role.Tab) { onSelect(index) }
-                .padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                .padding(horizontal = 2.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(count.toString(), color = if (active) Cyan else Ink, fontSize = 19.sp,
-                    fontWeight = FontWeight.SemiBold)
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 Text(label, color = if (active) Ink else Faint, fontSize = 12.sp, lineHeight = 17.sp,
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }

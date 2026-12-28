@@ -20,7 +20,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== 1. Web console ==="
-npm --prefix "${ROOT}/frontend" run build
+rm -rf "${ROOT}/frontend/dist"
+npm --prefix "${ROOT}/frontend" run build -- --emptyOutDir
 
 echo "=== 2. Go agent (linux/arm64 + linux/amd64) ==="
 (
@@ -33,7 +34,25 @@ echo "=== 2. Go agent (linux/arm64 + linux/amd64) ==="
 echo "=== 3. Orchestrator syntax check ==="
 node --check "${ROOT}/orchestrator/worker.mjs"
 
-if [[ -d "${ROOT}/android" && -x "${ROOT}/android/gradlew" ]]; then
+ANDROID_SDK_DIR=""
+if [[ -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}" ]]; then
+  ANDROID_SDK_DIR="${ANDROID_HOME}"
+elif [[ -n "${ANDROID_SDK_ROOT:-}" && -d "${ANDROID_SDK_ROOT}" ]]; then
+  ANDROID_SDK_DIR="${ANDROID_SDK_ROOT}"
+elif [[ -f "${ROOT}/android/local.properties" ]]; then
+  ANDROID_SDK_CANDIDATE="$(sed -n 's/^[[:space:]]*sdk\.dir[[:space:]]*=[[:space:]]*//p' "${ROOT}/android/local.properties" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+  if [[ -n "$ANDROID_SDK_CANDIDATE" && -d "$ANDROID_SDK_CANDIDATE" ]]; then
+    ANDROID_SDK_DIR="$ANDROID_SDK_CANDIDATE"
+  fi
+fi
+
+if [[ "${SKIP_ANDROID:-0}" == "1" ]]; then
+  echo "=== 4. Android skipped (SKIP_ANDROID=1) ==="
+elif [[ ! -d "${ROOT}/android" || ! -x "${ROOT}/android/gradlew" ]]; then
+  echo "Warning: skipping Android build (android/ or android/gradlew not found)." >&2
+elif [[ -z "$ANDROID_SDK_DIR" ]]; then
+  echo "Warning: skipping Android build (Android SDK not found; set ANDROID_HOME/ANDROID_SDK_ROOT or android/local.properties sdk.dir)." >&2
+else
   KEYSTORE_PATH="${NIGHTSHIFT_KEYSTORE_PATH:-${NIGHTSHIFT_KEYSTORE:-}}"
   KEYSTORE_PASS="${NIGHTSHIFT_KEYSTORE_PASSWORD:-}"
   KEYSTORE_ALIAS="${NIGHTSHIFT_KEYSTORE_ALIAS:-}"

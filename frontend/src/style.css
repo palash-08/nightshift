@@ -414,6 +414,53 @@ aside {
 .service-actions {
   gap: 4px;
 }
+.service-actions:has(.scope) {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+}
+.scope {
+  grid-column: 1 / -1;
+  text-align: center;
+  font-size: 11px;
+  color: var(--confirm);
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.filters button,
+.jump-latest {
+  min-height: 32px;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  color: var(--muted);
+}
+.filters button[aria-pressed="true"],
+.jump-latest {
+  background: var(--active);
+  color: var(--ink);
+  border-color: var(--edge);
+}
+.jump-latest {
+  align-self: center;
+  margin-top: 4px;
+}
+.working {
+  display: inline-flex;
+  align-items: center;
+}
+.working svg,
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .icon-btn,
 .sound,
 .replay {
@@ -764,7 +811,7 @@ h2 {
   margin-left: 4px;
 }
 .line .replay[aria-label="Stop audio"] {
-  color: var(--danger, #fb7185);
+  color: var(--block);
 }
 .replay svg {
   width: 14px;
@@ -868,6 +915,7 @@ main > .error {
 }
 .recording-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 8px;
@@ -881,7 +929,7 @@ main > .error {
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 0 max-content;
 }
 .recording-meta strong {
   color: var(--block);
@@ -1134,6 +1182,17 @@ main > .error {
   }
 }
 @media (max-width: 420px) {
+  .recording-strip {
+    gap: 6px;
+    padding: 8px;
+  }
+  .recording-meta {
+    flex-basis: calc(100% - 12px);
+    justify-content: space-between;
+  }
+  .recording-strip button {
+    flex: 1;
+  }
   .services:not(.single) .service {
     flex-direction: column;
     align-items: flex-start;
@@ -1175,11 +1234,14 @@ main > .error {
     gap: 4px;
   }
   .conversation form button {
-    width: 34px;
-    min-height: 34px;
+    width: 42px;
+    min-height: 44px;
   }
   .conversation form input {
     padding-inline: 8px;
+  }
+  .call .conversation:has(.recording-strip) {
+    min-height: 420px;
   }
   .call .conversation {
     margin-inline: -4px;
@@ -1453,6 +1515,7 @@ main > .error {
   gap: 6px;
 }
 .briefing {
+  flex-wrap: wrap;
   justify-content: space-between;
   padding: 6px;
   border-radius: 16px;
@@ -1633,9 +1696,33 @@ dialog::backdrop {
     gap: 3px;
     padding: 4px;
   }
-  .console .conversation form button {
-    width: 35px;
-    min-height: 35px;
+  .shell
+    :is(
+      nav,
+      .quick,
+      .voice-mode,
+      .recording-strip,
+      .pause-options,
+      .filters,
+      .briefing,
+      .add-form,
+      .service-actions
+    )
+    button,
+  .shell .briefing [role="group"] button,
+  .shell :is(.reset, .sound, .icon-btn, .replay, .jump-latest, .speaking-pill) {
+    min-height: 44px;
+  }
+  .shell :is(.sound, .icon-btn) {
+    width: 44px;
+    flex-shrink: 0;
+  }
+  .briefing button {
+    padding-inline: 5px;
+    gap: 5px;
+  }
+  .console .conversation:has(.recording-strip) {
+    min-height: 360px;
   }
   .toolbar .brand {
     font-size: 16px;

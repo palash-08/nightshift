@@ -29,13 +29,24 @@ private fun tierColor(tier: String) = when (tier) {
 
 @Composable
 internal fun ActivityTab(
-    room: Room, alerts: Boolean, connected: Boolean, locked: Boolean,
+    room: Room, alerts: Boolean, connected: Boolean, polling: Boolean = false, locked: Boolean,
     toggleAlerts: () -> Unit, fullScreenSettings: (() -> Unit)?, channelWarning: String?,
 ) {
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val entries = if (query.isBlank()) room.audit else room.audit.filter {
         it.message.contains(query.trim(), ignoreCase = true) || it.tier.contains(query.trim(), ignoreCase = true)
+    }
+    val locale = Locale.getDefault()
+    val dateFormat = remember(locale) { SimpleDateFormat("MMM d", locale) }
+    val keyedEntries = remember(entries) {
+        val seen = HashMap<String, Int>()
+        entries.asReversed().map { entry ->
+            val base = "${entry.at}:${entry.tier}:${entry.message.hashCode()}"
+            val count = seen.getOrDefault(base, 0)
+            seen[base] = count + 1
+            "$base:$count" to entry
+        }.asReversed()
     }
     val focus = remember { FocusRequester() }
     LazyColumn(
@@ -72,6 +83,8 @@ internal fun ActivityTab(
                         Heading("Background alerts")
                         when {
                             !alerts -> Caption("Lock-screen alerts are off")
+                            polling && connected -> Caption("Polling every 30s for incoming calls", Cyan)
+                            polling -> Caption("Polling paused · Retrying in 30s", Amber)
                             connected -> Caption("Connected for incoming calls", Mint)
                             else -> Caption("Reconnecting…", Amber)
                         }
@@ -103,12 +116,21 @@ internal fun ActivityTab(
                             Badge(decision.tier.replaceFirstChar(Char::uppercase), tierColor(decision.tier))
                             Caption(decision.source)
                         }
-                        val summary = when {
-                            room.pending != null -> "Awaiting approval"
-                            decision.tier == "block" -> "Request blocked"
-                            decision.tier == "safe" -> "Allowed"
-                            !room.monitor && room.phase == "recovered" -> "Approved · Recovery verified"
-                            else -> "Approval required by policy"
+                        val summary = when (decision.outcome) {
+                            "pending" -> "Awaiting approval"
+                            "approved" -> if (!room.monitor && room.phase == "recovered") "Approved · Recovery verified" else "Approved"
+                            "denied" -> "Request denied"
+                            "expired" -> "Approval expired"
+                            "cancelled", "canceled" -> "Request cancelled"
+                            "blocked" -> "Request blocked"
+                            "safe" -> "Allowed"
+                            else -> when {
+                                room.pending != null -> "Awaiting approval"
+                                decision.tier == "block" -> "Request blocked"
+                                decision.tier == "safe" -> "Allowed"
+                                !room.monitor && room.phase == "recovered" -> "Approved · Recovery verified"
+                                else -> "Approval required by policy"
+                            }
                         }
                         val targetManaged = room.incidentHostId?.let { id ->
                             room.hosts.firstOrNull { it.id == id }?.managed
@@ -138,22 +160,24 @@ internal fun ActivityTab(
             }
             if (entries.isEmpty()) Caption(if (query.isBlank()) "No activity yet." else "No matches. Try another phrase.")
         }
-        items(entries.size) { index ->
-            val entry = entries[index]
-            val dateFormat = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+        items(keyedEntries.size, key = { keyedEntries[it].first }) { index ->
+            val entry = keyedEntries[index].second
             val day = dateFormat.format(Date(entry.at))
-            if (index == 0 || day != dateFormat.format(Date(entries[index - 1].at))) {
-                Caption(day, Lavender, modifier = Modifier.padding(bottom = 10.dp))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.padding(top = 3.dp)) { Dot(tierColor(entry.tier)) }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    SelectionContainer {
-                        Text(entry.message, color = Ink, fontSize = 15.sp, lineHeight = 21.sp)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Caption(clockTime(entry.at), mono = true)
-                        Caption(entry.tier.replaceFirstChar(Char::uppercase), tierColor(entry.tier))
+            val showDay = index == 0 || day != dateFormat.format(Date(keyedEntries[index - 1].second.at))
+            Column(Modifier.fillMaxWidth()) {
+                if (showDay) {
+                    Caption(day, Lavender, modifier = Modifier.padding(bottom = 10.dp))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.padding(top = 3.dp)) { Dot(tierColor(entry.tier)) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SelectionContainer {
+                            Text(entry.message, color = Ink, fontSize = 15.sp, lineHeight = 21.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Caption(clockTime(entry.at), mono = true)
+                            Caption(entry.tier.replaceFirstChar(Char::uppercase), tierColor(entry.tier))
+                        }
                     }
                 }
             }

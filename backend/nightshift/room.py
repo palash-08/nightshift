@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from .monitors import redact_secrets
-from .prism_gate import APPROVE, DENY, REPAIRS, classify, normalize
+from .prism_gate import APPROVE, DENY, REPAIRS, Decision, classify, normalize
 from .sandbox import Sandbox
 from .speech import concise, speech_for
 
@@ -33,6 +33,14 @@ API_ERRORS = (
 
 def report_failure(operation):
     logger.warning('{"event":"provider_failure","operation":"%s"}', operation)
+
+
+async def classify_with_timeout(scenario, text, provider):
+    try:
+        return await asyncio.wait_for(classify(scenario, text, provider), 7)
+    except API_ERRORS:
+        report_failure("prism")
+        return Decision("block", None, "Prism unavailable")
 
 
 class Event(BaseModel):
@@ -98,7 +106,9 @@ class Room:
             *self.audit[:39],
         ]
 
-    def line(self, text, speaker="Nightshift", *, spoken=None, approval=False, lang=None):
+    def line(
+        self, text, speaker="Nightshift", *, spoken=None, approval=False, lang=None
+    ):
         line = {"id": uuid4().hex, "speaker": speaker, "text": redact_secrets(text)}
         if speaker == "Nightshift":
             line["spoken"] = concise(
@@ -118,9 +128,15 @@ class Room:
         for listener in self.listeners:
             listener.set()
 
+    def _finish_approval(self, outcome="cancelled"):
+        if self.pending:
+            self.pending = None
+            # Replace the decision so a rolled-back live transition cannot alter it.
+            self.decision = {**(self.decision or {}), "outcome": outcome}
+
     def expire(self):
         if self.pending and time.time() >= self.pending["expires"]:
-            self.pending = None
+            self._finish_approval("expired")
             self.log("Approval expired", "block")
             self.line("Approval expired. Nothing changed.")
             self.publish()
@@ -164,7 +180,7 @@ class Room:
 
     def resolve(self, approve):
         pending = self.pending
-        self.pending = None
+        self._finish_approval("approved" if approve else "denied")
         if approve:
             self.line(self.sandbox.recover(pending["action"]))
             self.log(f"{pending['label']} · approved", "confirm")
@@ -177,7 +193,9 @@ class Room:
 
     async def say(self, event):
         text = event.value.strip()
-        verdict = await classify(self.sandbox.scenario, text, self.provider)
+        verdict = await classify_with_timeout(
+            self.sandbox.scenario, text, self.provider
+        )
         async with self.lock:
             self.expire()
             self.check_revision(event.revision)
@@ -186,15 +204,19 @@ class Room:
             return self.snapshot()
 
     def _record_decision(self, text, verdict):
-        if self.pending:
-            self.log("Previous approval cancelled")
-            self.pending = None
         self.line(text, "You")
-        self.decision = vars(verdict)
+        if self.pending and verdict.tier != "safe":
+            self.log("Previous approval cancelled")
+            self._finish_approval()
+            self.line("The previous approval was cancelled.")
+        if not self.pending:
+            outcome = {"safe": "safe", "confirm": "pending", "block": "blocked"}
+            self.decision = {**vars(verdict), "outcome": outcome[verdict.tier]}
         self.log(f"{verdict.source} · {text}", verdict.tier)
         if verdict.tier == "safe":
             self.line(
-                self.sandbox.inspect(), spoken=self.sandbox.brief().partition(". ")[0] + "."
+                self.sandbox.inspect(),
+                spoken=self.sandbox.brief().partition(". ")[0] + ".",
             )
         elif verdict.tier == "confirm":
             label = REPAIRS[self.sandbox.scenario][1]
@@ -249,7 +271,7 @@ class Room:
             self.log("Call answered")
         elif event.kind == "hangup" and self.phase in ("active", "ringing"):
             self.phase = "paused"
-            self.pending = None
+            self._finish_approval()
             self.log("Call ended · incident open")
         elif event.kind == "resume" and self.phase == "paused":
             self.phase = "ringing"

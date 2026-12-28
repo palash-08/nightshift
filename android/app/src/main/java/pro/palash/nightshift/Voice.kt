@@ -17,10 +17,17 @@ class Voice(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val cache = app.cacheDir
     private val audio = app.getSystemService(AudioManager::class.java)
-    private val attributes = AudioAttributes.Builder()
+    private val mediaAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+    private val commAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    private var handsFreeMode = false
+    private var previousAudioMode: Int? = null
+    private var previousSpeakerphone: Boolean? = null
     private var focus: AudioFocusRequest? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
@@ -99,34 +106,104 @@ class Voice(context: Context) {
         recordFile = null
     }
 
-    suspend fun play(wav: ByteArray, onStart: () -> Unit, onStop: () -> Unit, onError: () -> Unit) {
+    fun setHandsFreeMode(enabled: Boolean) {
+        if (enabled == handsFreeMode) return
+        handsFreeMode = enabled
+        val am = audio ?: return
+        if (enabled) {
+            previousAudioMode = runCatching { am.mode }.getOrNull()
+            runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            if (Build.VERSION.SDK_INT >= 31) {
+                val devices = runCatching { am.availableCommunicationDevices }.getOrDefault(emptyList())
+                val preferred = devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                } ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                } ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                if (preferred != null) {
+                    runCatching { am.setCommunicationDevice(preferred) }
+                }
+            } else {
+                val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrDefault(emptyArray())
+                val hasHeadset = outputs.any { dev ->
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        dev.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        (Build.VERSION.SDK_INT >= 28 && dev.type == AudioDeviceInfo.TYPE_HEARING_AID)
+                }
+                if (!hasHeadset) {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        previousSpeakerphone = am.isSpeakerphoneOn
+                        am.isSpeakerphoneOn = true
+                    }
+                }
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { am.clearCommunicationDevice() }
+            } else {
+                previousSpeakerphone?.let { prev ->
+                    @Suppress("DEPRECATION")
+                    runCatching { am.isSpeakerphoneOn = prev }
+                }
+                previousSpeakerphone = null
+            }
+            previousAudioMode?.let { prev ->
+                runCatching { am.mode = prev }
+            }
+            previousAudioMode = null
+        }
+    }
+
+    suspend fun play(
+        wav: ByteArray,
+        communication: Boolean = handsFreeMode,
+        onStart: () -> Unit,
+        onStop: () -> Unit,
+        onError: (String?) -> Unit,
+    ) {
         stopPlayback()
         val file = temp("wav")
         var handedOff = false
         try {
             withContext(Dispatchers.IO) { file.writeBytes(wav) }
             val mp = MediaPlayer()
+            val attrs = if (communication || handsFreeMode) commAttributes else mediaAttributes
             player = mp
             playFile = file
             onStopped = onStop
-            fun failed() {
+            fun failed(message: String? = null) {
                 if (player !== mp) return
+                onStopped = null
                 stopPlayback()
-                onError()
+                onError(message)
             }
             try {
-                mp.setAudioAttributes(attributes)
+                mp.setAudioAttributes(attrs)
                 mp.setOnPreparedListener {
                     if (player !== mp) return@setOnPreparedListener
                     try {
                         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                            .setAudioAttributes(attributes)
+                            .setAudioAttributes(attrs)
                             .setOnAudioFocusChangeListener({ change ->
-                                if (player === mp && change < 0) stopPlayback()
+                                if (player === mp &&
+                                    (change == AudioManager.AUDIOFOCUS_LOSS ||
+                                        change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                                ) {
+                                    stopPlayback()
+                                }
                             }, main)
                             .build()
                         if (audio?.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                            failed()
+                            failed("Audio focus denied. Pause other audio apps and tap Listen.")
                             return@setOnPreparedListener
                         }
                         focus = request
@@ -143,6 +220,7 @@ class Voice(context: Context) {
                 mp.prepareAsync()
                 handedOff = true
             } catch (e: Exception) {
+                onStopped = null
                 stopPlayback()
                 throw e
             }
@@ -179,6 +257,7 @@ class Voice(context: Context) {
     fun close() {
         cancel()
         silence()
+        setHandsFreeMode(false)
         main.removeCallbacksAndMessages(null)
         cleanCache()
     }

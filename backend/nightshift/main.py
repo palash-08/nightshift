@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import re
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -93,12 +94,18 @@ class Security:
                 or not url.hostname
                 or url.username is not None
                 or origin != f"https://{url.netloc}"
-                or any(c.isspace() for c in origin)
+                or not re.fullmatch(r"[a-z0-9.:\[\]-]+", url.netloc)
             ):
                 raise ValueError(
                     "NIGHTSHIFT_ALLOWED_ORIGINS must contain HTTPS origins"
                 )
             _ = url.port
+        self.socket_sources = (
+            " ".join(
+                "wss://" + urlsplit(origin).netloc for origin in sorted(self.origins)
+            )
+            or "ws: wss:"
+        )
 
     def allowed(self, scope):
         headers = Headers(scope=scope)
@@ -142,7 +149,7 @@ class Security:
                         "Referrer-Policy": "no-referrer",
                         "Permissions-Policy": "microphone=(self)",
                         "Content-Security-Policy": (
-                            "default-src 'self'; connect-src 'self' ws: wss:; "
+                            f"default-src 'self'; connect-src 'self' {self.socket_sources}; "
                             "media-src 'self' blob: data:; img-src 'self' blob: data:; "
                             "style-src 'self' 'unsafe-inline'; object-src 'none'; "
                             "base-uri 'self'; frame-ancestors 'none'"
@@ -261,6 +268,7 @@ def create_app(provider=None, *, monitor=None):
                 ok = bool(
                     task
                     and not task.done()
+                    and room.watch_ready
                     and room.db.execute("SELECT 1").fetchone() == (1,)
                 )
             except sqlite3.Error:
@@ -284,8 +292,8 @@ def create_app(provider=None, *, monitor=None):
                 }
 
         @app.post("/api/monitors")
-        async def add_monitor(data: MonitorRequest):
-            return await room.add_monitor(data)
+        async def add_monitor(data: MonitorRequest, revision: str | None = None):
+            return await room.add_monitor(data, revision=revision)
 
         @app.post("/api/briefing")
         async def briefing(data: BriefingRequest | None = None):
@@ -427,8 +435,7 @@ def create_app(provider=None, *, monitor=None):
             report_failure("transcribe")
             raise HTTPException(502, "Transcription failed. Try typing.")
 
-    @app.get("/api/speech/{line_id}")
-    async def speech(line_id: str):
+    def speech_line(line_id):
         line = next(
             (
                 l
@@ -444,15 +451,33 @@ def create_app(provider=None, *, monitor=None):
             and room.latest_briefing["id"] == line_id
         ):
             line = room.latest_briefing
+        if line:
+            return {
+                key: line.get(key)
+                for key in (
+                    "id",
+                    "text",
+                    "spoken",
+                    "lang",
+                    "approval_id",
+                    "approval_expires",
+                )
+            }
+
+    @app.get("/api/speech/{line_id}")
+    async def speech(line_id: str):
+        line = speech_line(line_id)
         if not line or not provider:
             raise HTTPException(404)
         try:
-            kwargs = {"lang": line["lang"]} if "lang" in line else {}
+            kwargs = {"lang": line["lang"]} if line["lang"] else {}
             spoken = speech_for(line, room.pending)
             audio = await provider.speak(spoken, **kwargs)
-            # An approval can expire or be replaced while Bulbul is working.
-            if speech_for(line, room.pending) != spoken:
-                raise HTTPException(409, "Approval changed. Check the current request.")
+            current = speech_line(line_id)
+            if current != line or speech_for(current, room.pending) != spoken:
+                raise HTTPException(
+                    409, "That reply is no longer current. Check the latest message."
+                )
             return Response(audio, media_type="audio/wav")
         except API_ERRORS:
             report_failure("speech")

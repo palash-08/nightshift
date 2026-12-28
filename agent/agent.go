@@ -96,15 +96,28 @@ func parseRetryAfter(header string) time.Duration {
 	if raw == "" {
 		return 0
 	}
-	secs, err := strconv.Atoi(raw)
-	if err != nil || secs <= 0 {
-		return 0
-	}
-	d := time.Duration(secs) * time.Second
-	if d > maxReportBackoff {
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		if secs > int64(maxReportBackoff/time.Second) {
+			return maxReportBackoff
+		}
+		return time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(raw, "-") {
 		return maxReportBackoff
 	}
-	return d
+	if t, err := http.ParseTime(raw); err == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return 0
+		}
+		if d > maxReportBackoff {
+			return maxReportBackoff
+		}
+		return d
+	}
+	return 0
 }
 
 func newHTTPClient(timeout time.Duration) *http.Client {

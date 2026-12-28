@@ -3,11 +3,11 @@
 import base64
 import json
 import math
-import re
 
 import httpx
 
 from .monitors import redact_secrets
+from .reasoning import _validate_spoken
 
 RISKS = ("safe", "confirm", "block")
 QUESTIONS = {
@@ -92,8 +92,7 @@ class Sarvam:
             },
         )
         brief = data["choices"][0]["message"]["content"].strip()
-        if not brief or len(brief) > 240 or len(re.split(r"(?<=[.!?])\s+", brief)) > 2:
-            raise ValueError("Invalid brief")
+        _validate_spoken(brief, 240, "brief")
         return brief
 
     async def score(self, scenario, utterance, action, scope=None, *, monitor=False):
@@ -149,14 +148,18 @@ class Sarvam:
         return redact_secrets(data["transcript"]).strip()
 
     async def speak(self, text: str, lang: str = "en-IN"):
-        # English and Latin-script Hinglish share the same English (India) voice.
+        # Bulbul v4 REST uses language_code and language-specific persona IDs.
+        language, speaker = {
+            "hi-IN": ("hi-IN", "simran_hi_conversation"),
+            "hinglish": ("hi-IN", "simran_enhi_customer"),
+        }.get(lang, ("en-IN", "simran_en_customer"))
         data = await self.post(
             "/text-to-speech",
             json={
                 "model": "bulbul:v4-flash",
                 "text": redact_secrets(text),
-                "target_language_code": "en-IN",
-                "speaker": "simran_en_customer",
+                "language_code": language,
+                "speaker": speaker,
                 "output_audio_codec": "wav",
             },
         )

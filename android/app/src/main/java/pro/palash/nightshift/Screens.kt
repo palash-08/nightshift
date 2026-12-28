@@ -1,6 +1,7 @@
 package pro.palash.nightshift
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -149,6 +150,7 @@ fun IncidentScreen(
     alerts: Boolean,
     connected: Boolean,
     toggleAlerts: () -> Unit,
+    polling: Boolean = false,
     fullScreenSettings: (() -> Unit)?,
     channelWarning: String?,
     handsFree: Boolean,
@@ -156,9 +158,13 @@ fun IncidentScreen(
     audioLine: String?,
     preparing: Boolean,
     clipReady: Boolean,
+    clipLimitReached: Boolean = false,
     position: () -> Pair<Int, Int>?,
     transcribing: Boolean,
     openPermissions: (() -> Unit)?,
+    openNotificationSettings: (() -> Unit)? = null,
+    deviceLocked: Boolean = false,
+    onLockScreenAction: ((String) -> Unit)? = null,
     muted: Boolean,
     toggleHandsFree: () -> Unit,
     toggleMute: () -> Unit,
@@ -181,7 +187,7 @@ fun IncidentScreen(
         var approvalChanged by rememberSaveable { mutableStateOf(false) }
         val pending = room.pending
         var now by remember(pending?.id) { mutableDoubleStateOf(System.currentTimeMillis() / 1000.0) }
-        var elapsed by remember(recording) { mutableStateOf(0) }
+        var elapsed by remember(recording) { mutableIntStateOf(0) }
         val list = rememberLazyListState()
         val pages = rememberSaveableStateHolder()
         var leaving by remember { mutableStateOf(false) }
@@ -196,10 +202,22 @@ fun IncidentScreen(
         val canReplay = room.live && !locked
         val hasAlert = room.phase == "ringing"
 
-        LaunchedEffect(recording, clipReady) {
-            while (recording && !clipReady && elapsed < CLIP_SECONDS) {
-                delay(1000)
-                elapsed += 1
+        LaunchedEffect(recording, clipReady, clipLimitReached) {
+            if (!recording) {
+                elapsed = 0
+                return@LaunchedEffect
+            }
+            if (clipReady) {
+                if (clipLimitReached) elapsed = CLIP_SECONDS
+                return@LaunchedEffect
+            }
+            val startedAt = SystemClock.elapsedRealtime()
+            elapsed = 0
+            while (elapsed < CLIP_SECONDS) {
+                delay(200)
+                elapsed = ((SystemClock.elapsedRealtime() - startedAt) / 1000L)
+                    .toInt()
+                    .coerceIn(0, CLIP_SECONDS)
             }
         }
         LaunchedEffect(pending?.id) {
@@ -262,11 +280,37 @@ fun IncidentScreen(
         }
         BoxWithConstraints(Modifier.fillMaxSize().midnight().displayCutoutPadding().statusBarsPadding()
             .navigationBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+            if (deviceLocked) {
+                if (room.phase == "ringing") {
+                    Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+                        IncomingCallView(
+                            room = room,
+                            locked = locked,
+                            redacted = true,
+                            event = { kind, value ->
+                                if (onLockScreenAction != null) onLockScreenAction(kind)
+                                else event(kind, value)
+                            },
+                        )
+                    }
+                } else {
+                    Column(
+                        Modifier.widthIn(max = 720.dp).fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        BrandMark(56.dp)
+                        Heading("Nightshift")
+                        Caption("Unlock to view incident details.", Faint)
+                    }
+                }
+                return@BoxWithConstraints
+            }
             val compact = maxWidth.value / LocalDensity.current.fontScale < 340
             val short = maxHeight < 470.dp
             Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
                 if (!short || !keyboard || tab != AppTab.Chat) Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = if (keyboard) 0.dp else 8.dp, bottom = 5.dp),
+                    Modifier.fillMaxWidth().padding(start = if (compact) 12.dp else 18.dp, end = 4.dp, top = if (keyboard) 0.dp else 8.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!compact) BrandMark(36.dp)
@@ -285,21 +329,22 @@ fun IncidentScreen(
                                 health == Amber -> "No active readings"
                                 else -> "Connected"
                             }, color = health, fontSize = 12.sp, lineHeight = 16.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (room.live) IconButton(onClick = toggleMute) {
                         Symbol(if (muted) Glyph.Muted else Glyph.Audio, if (muted) Amber else Ink, 22.dp,
                             if (muted) "Unmute spoken replies" else "Mute spoken replies")
                     }
-                    val alertTone = if (!alerts) Faint else if (connected) Mint else Amber
+                    val alertTone = if (!alerts) Faint else if (polling) Cyan else if (connected) Mint else Amber
                     Box(Modifier.heightIn(min = 48.dp).clip(Pill).clickable(!locked, role = Role.Button,
                         onClickLabel = if (alerts) "Stop background alerts" else "Enable background alerts",
                         onClick = toggleAlerts), contentAlignment = Alignment.Center) {
-                        Row(Modifier.clip(Pill).background(alertTone.copy(.12f)).padding(horizontal = 10.dp, vertical = 8.dp),
+                        Row(Modifier.clip(Pill).background(alertTone.copy(.12f)).padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Symbol(Glyph.Bell, alertTone, 16.dp)
-                            Text(if (!alerts) "Off" else if (connected) "On" else "Sync", color = alertTone, fontSize = 13.sp)
+                            Text(if (!alerts) "Off" else if (polling) "Poll" else if (connected) "On" else "Sync",
+                                color = alertTone, fontSize = 13.sp, maxLines = 1, softWrap = false)
                         }
                     }
                     Box {
@@ -338,6 +383,8 @@ fun IncidentScreen(
                                     event = event,
                                     replay = replay,
                                     offline = offline,
+                                    alerts = alerts,
+                                    fullScreenSettings = fullScreenSettings,
                                     onMonitors = { navigate(AppTab.Monitors) },
                                     draftLength = draft.length,
                                     onSuggestion = { suggestion ->
@@ -362,6 +409,7 @@ fun IncidentScreen(
                                     room = room,
                                     alerts = alerts,
                                     connected = connected,
+                                    polling = polling,
                                     locked = locked,
                                     toggleAlerts = toggleAlerts,
                                     fullScreenSettings = fullScreenSettings,
@@ -373,8 +421,13 @@ fun IncidentScreen(
                 }
 
                 // Keep all actions reachable on short screens, including split-screen
-                // with the keyboard open and a pending approval.
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+                // with the keyboard open and a pending approval, while keeping transcript visible.
+                val maxBottomHeight = this@BoxWithConstraints.maxHeight * if (short || keyboard) 0.58f else 0.48f
+                Column(
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = maxBottomHeight)
+                        .verticalScroll(rememberScrollState(), reverseScrolling = true),
+                ) {
                     if (error != null) {
                         Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                             ErrorBanner(error, onDismiss = if (offline) null else onDismissError)
@@ -384,6 +437,11 @@ fun IncidentScreen(
                     if (openPermissions != null && !offline) {
                         TextButton(onClick = openPermissions, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                             Text("Open microphone settings", color = Cyan)
+                        }
+                    }
+                    if (openNotificationSettings != null && !offline) {
+                        TextButton(onClick = openNotificationSettings, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                            Text("Open notification settings", color = Cyan)
                         }
                     }
                     if (pending != null) key(pending.id) {
@@ -453,14 +511,15 @@ private fun NavigationTabs(current: AppTab, critical: Boolean, activity: Boolean
                 else -> null
             }
             Box(Modifier.weight(1f).semantics { selected = active }
-                .clickable(role = Role.Tab) { onSelect(tab) }.heightIn(min = 48.dp),
+                .clickable(role = Role.Tab) { onSelect(tab) }.heightIn(min = 48.dp)
+                .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (active && LocalDensity.current.fontScale < 1.25f) Symbol(tab.icon, Cyan, 18.dp)
                     Text(tab.label, color = if (active) Ink else Faint, fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                     if (dot != null) Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
                 }
                 if (active) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth(.78f)
@@ -475,7 +534,8 @@ private fun NavigationTabs(current: AppTab, critical: Boolean, activity: Boolean
 private fun ChatTab(
     room: Room, list: LazyListState, locked: Boolean, canReplay: Boolean, audioLine: String?,
     event: (String, String) -> Unit, replay: (String) -> Unit,
-    offline: Boolean, onMonitors: () -> Unit, draftLength: Int, onSuggestion: (String) -> Unit,
+    offline: Boolean, alerts: Boolean, fullScreenSettings: (() -> Unit)?,
+    onMonitors: () -> Unit, draftLength: Int, onSuggestion: (String) -> Unit,
 ) {
     if (room.phase == "ringing") {
         IncomingCallView(room, locked, event)
@@ -483,6 +543,24 @@ private fun ChatTab(
     }
     Column(Modifier.fillMaxSize()) {
         PhaseBanner(room, locked, event)
+        if (alerts && fullScreenSettings != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(FieldShape).background(Amber.copy(.1f))
+                    .border(1.dp, Amber.copy(.35f), FieldShape)
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Full-screen calls are off. Android will still show a notification.",
+                    color = Amber, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = fullScreenSettings, enabled = !locked) {
+                    Text("Settings", color = if (locked) Faint else Amber, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         val standby = room.phase == "standby"
         val empty = room.transcript.isEmpty()
         val scope = rememberCoroutineScope()
@@ -593,7 +671,12 @@ private fun Suggestion(icon: Glyph, text: String, tone: Color, enabled: Boolean,
 }
 
 @Composable
-private fun IncomingCallView(room: Room, locked: Boolean, event: (String, String) -> Unit) {
+private fun IncomingCallView(
+    room: Room,
+    locked: Boolean,
+    event: (String, String) -> Unit,
+    redacted: Boolean = false,
+) {
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val size = (maxHeight * .37f).coerceIn(72.dp, 178.dp)
@@ -604,14 +687,21 @@ private fun IncomingCallView(room: Room, locked: Boolean, event: (String, String
             ) {
                 CallOrb(incoming = true, diameter = size)
                 Badge("Incoming alert", Rose, pulse = true)
-                Text(room.alertTitle, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center, letterSpacing = (-.7).sp)
-                room.incidentHostId?.takeIf { it != room.alertTitle }?.let { Caption(it, Lavender, mono = true) }
-                room.failingService?.detail?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, color = Faint, fontSize = 14.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (redacted) {
+                    Text("Nightshift", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, letterSpacing = (-.7).sp)
+                    Text("Incident alert · Unlock to view", color = Faint, fontSize = 14.sp, lineHeight = 21.sp,
+                        textAlign = TextAlign.Center)
+                } else {
+                    Text(room.alertTitle, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, letterSpacing = (-.7).sp)
+                    room.incidentHostId?.takeIf { it != room.alertTitle }?.let { Caption(it, Lavender, mono = true) }
+                    room.failingService?.detail?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = Faint, fontSize = 14.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    room.reminder?.let { Badge(it.message.ifBlank { "Missed call reminder" }, Amber, maxLines = 2) }
                 }
-                room.reminder?.let { Badge(it.message.ifBlank { "Missed call reminder" }, Amber, maxLines = 2) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -647,7 +737,7 @@ private fun StickyCallStrip(
         "investigating" -> "Diagnosing · ${room.alertTitle}" to Amber
         "verifying" -> "Verifying · ${room.monitorSuccesses.coerceIn(0, 3)}/3" to Mint
         "paused" -> "Call paused · ${room.alertTitle}" to Amber
-        "recovered" -> "Recovered · ${room.alertTitle}" to Mint
+        "recovered" -> "Recovered · ${room.resolvedTitle ?: room.alertTitle}" to Mint
         else -> return
     }
     Row(
@@ -696,7 +786,7 @@ private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> 
         "investigating" -> "Diagnosing failure…" to Amber
         "verifying" -> "Verifying recovery · ${room.monitorSuccesses.coerceIn(0, 3)}/3" to Mint
         "paused" -> "Call ended · incident still open" to Amber
-        "recovered" -> "Service restored" to Mint
+        "recovered" -> (room.resolvedTitle?.let { "Recovered · $it" } ?: "Service restored") to Mint
         else -> return
     }
     Row(

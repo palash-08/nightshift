@@ -11,10 +11,11 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
-func runDemoWorker(ctx context.Context, addr string) error {
+func runDemoWorker(ctx context.Context, addr string, parentPID int) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -51,7 +52,7 @@ func runDemoWorker(ctx context.Context, addr string) error {
 	defer cancelWatch()
 
 	parentDone := make(chan struct{})
-	go watchParentDeath(wctx, parentDone)
+	go watchParentDeath(wctx, parentDone, parentPID)
 
 	select {
 	case err := <-serveErr:
@@ -76,9 +77,22 @@ func runDemoWorker(ctx context.Context, addr string) error {
 	}
 }
 
-func watchParentDeath(ctx context.Context, done chan struct{}) {
-	orig := os.Getppid()
-	if orig <= 1 {
+func watchParentDeath(ctx context.Context, done chan struct{}, expectedParent int) {
+	if expectedParent <= 0 {
+		expectedParent = os.Getppid()
+	}
+	if expectedParent <= 0 {
+		return
+	}
+	parentAlive := func() bool {
+		if os.Getppid() != expectedParent {
+			return false
+		}
+		err := syscall.Kill(expectedParent, 0)
+		return err == nil || errors.Is(err, syscall.EPERM)
+	}
+	if !parentAlive() {
+		close(done)
 		return
 	}
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -88,7 +102,7 @@ func watchParentDeath(ctx context.Context, done chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if os.Getppid() != orig {
+			if !parentAlive() {
 				close(done)
 				return
 			}

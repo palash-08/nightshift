@@ -33,6 +33,7 @@ const GRAPH_MAX_TASKS = 40;
 const GRAPH_HEARTBEAT_MS = 4_000;
 const GRAPH_MIN_SPACING_MS = 300;
 const PRUNE_INTERVAL_MS = 60_000;
+const PRUNE_BATCH_SIZE = 50;
 const MAX_INVESTIGATIONS_CACHED = 500;
 const POISON_PILL_MAX_FAILURES = 5;
 const CONTROLLER_FETCH_TIMEOUT_MS = 5_000;
@@ -664,6 +665,7 @@ function cloneCursor(doc) {
 }
 
 let cursorCache = cloneCursor(null);
+let pruneAfterId = 0;
 
 function makeCancelKeyForRetry(baseKey, retryCount) {
 	return `${baseKey}:r${retryCount}`;
@@ -764,7 +766,11 @@ const EscalationTask = defineTask({
 		fire: async (task, runtime, context) => {
 			const wake = task.state.wake;
 			let result = { status: "cancelled", reason: wake?.reason ?? "unknown" };
-			if (wake?.reason === "time" || wake?.reason === "expired") {
+			if (wake?.reason === "signal") {
+				const reason =
+					(await readCancelReason(runtime, [wake.key, task.input.key], context)) || "signal";
+				result = { status: "cancelled", reason };
+			} else if (wake?.reason === "time" || wake?.reason === "expired") {
 				const safeLabel = sanitizeLabel(task.input.label, "Incident", 120);
 				const message = `Reminder: ${safeLabel} alert is still unanswered.`.slice(0, 240);
 				const eventId = `rem-${task.input.incidentId}-${task.id}`.slice(0, 96);
@@ -832,7 +838,11 @@ const SnoozeTask = defineTask({
 		resume: async (task, runtime, context) => {
 			const wake = task.state.wake;
 			let result = { status: "cancelled", reason: wake?.reason ?? "unknown" };
-			if (wake?.reason === "time" || wake?.reason === "expired") {
+			if (wake?.reason === "signal") {
+				const reason =
+					(await readCancelReason(runtime, [wake.key, task.input.key], context)) || "signal";
+				result = { status: "cancelled", reason };
+			} else if (wake?.reason === "time" || wake?.reason === "expired") {
 				const pauseGen =
 					typeof task.input.pause_gen === "number" && Number.isFinite(task.input.pause_gen)
 						? Math.trunc(task.input.pause_gen)
@@ -895,14 +905,16 @@ const DetectiveTask = defineTask({
 	initial: () => ({ phase: "investigate", retries: 0 }),
 	phases: {
 		investigate: async (task, runtime, context) => {
+			const abortContext = { abortSignal: runtime.signal };
 			let facts;
 			try {
 				facts = await controllerFetch(
 					`/api/orchestrator/facts/${encodeURIComponent(task.input.incidentId)}`,
 					{},
-					context,
+					abortContext,
 				);
 			} catch (err) {
+				if (runtime.signal.aborted) throw err;
 				if (err?.status === 404) {
 					await runtime.commit(
 						() => ({
@@ -932,7 +944,7 @@ const DetectiveTask = defineTask({
 				);
 				return;
 			}
-			const report = await investigateFacts(facts, task.input.label, context);
+			const report = await investigateFacts(facts, task.input.label, abortContext);
 			await runtime.commit(
 				() => ({
 					status: "running",
@@ -975,7 +987,7 @@ const DetectiveTask = defineTask({
 							source: String(report.source || "Deterministic detective").slice(0, 64),
 						}),
 					},
-					context,
+					{ abortSignal: runtime.signal },
 				);
 				result = {
 					status: reply.status || "recorded",
@@ -983,6 +995,7 @@ const DetectiveTask = defineTask({
 					source: report.source,
 				};
 			} catch (err) {
+				if (runtime.signal.aborted) throw err;
 				if (err?.status === 404 || err?.status === 409) {
 					result = { status: "skipped", reason: `http_${err.status}` };
 				} else {
@@ -1198,25 +1211,40 @@ async function clearFaultedTaskPointers(root, taskId) {
 }
 
 async function pruneCursorDoc(root) {
-	const candidateIds = new Set();
-	for (const id of Object.values(cursorCache.escalations || {})) candidateIds.add(String(id));
-	for (const id of Object.values(cursorCache.snoozes || {})) candidateIds.add(String(id));
-	for (const id of Object.values(cursorCache.investigations || {})) candidateIds.add(String(id));
-	for (const id of Object.keys(cursorCache.labels || {})) candidateIds.add(id);
-
-	if (candidateIds.size === 0) return;
-
-	const deadTaskIds = new Set();
-	for (const idStr of candidateIds) {
+	const numericIds = new Set();
+	const invalidIds = new Set();
+	const addCandidate = (raw) => {
+		const idStr = String(raw);
 		const numId = Number(idStr);
-		if (!Number.isInteger(numId) || numId <= 0) {
-			deadTaskIds.add(idStr);
-			continue;
+		if (Number.isInteger(numId) && numId > 0) {
+			numericIds.add(numId);
+		} else {
+			invalidIds.add(idStr);
 		}
+	};
+	for (const id of Object.values(cursorCache.escalations || {})) addCandidate(id);
+	for (const id of Object.values(cursorCache.snoozes || {})) addCandidate(id);
+	for (const id of Object.values(cursorCache.investigations || {})) addCandidate(id);
+	for (const id of Object.keys(cursorCache.labels || {})) addCandidate(id);
+
+	if (numericIds.size === 0 && invalidIds.size === 0) return;
+
+	const deadTaskIds = new Set(invalidIds);
+	const sortedIds = [...numericIds].sort((a, b) => a - b);
+	let remaining = sortedIds.filter((id) => id > pruneAfterId);
+	if (remaining.length === 0) {
+		pruneAfterId = 0;
+		remaining = sortedIds;
+	}
+	const batch = remaining.slice(0, PRUNE_BATCH_SIZE);
+	for (const numId of batch) {
 		const rec = await harness.getTask(numId, ctx);
 		if (!rec || rec.state?.status === "terminal") {
-			deadTaskIds.add(idStr);
+			deadTaskIds.add(String(numId));
 		}
+	}
+	if (batch.length > 0) {
+		pruneAfterId = batch[batch.length - 1];
 	}
 
 	if (deadTaskIds.size === 0) return;
@@ -1271,6 +1299,27 @@ async function pruneCursorDoc(root) {
 	}
 }
 
+async function abortDetectiveTasks(taskIds) {
+	if (!Array.isArray(taskIds) || taskIds.length === 0 || !harness) return;
+	for (const rawTaskId of taskIds) {
+		const taskId = Number(rawTaskId);
+		if (!Number.isInteger(taskId) || taskId <= 0) continue;
+		try {
+			const record = await harness.getTask(taskId, ctx);
+			if (
+				!record ||
+				record.kind !== DetectiveTask.definition.name ||
+				record.state?.status === "terminal"
+			) {
+				continue;
+			}
+			await harness.abortTask(taskId, ctx);
+		} catch (err) {
+			logWarn(`detective abort failed for task ${rawTaskId}:`, err);
+		}
+	}
+}
+
 async function advanceCursorOnly(root, nextSeq) {
 	const snapshot = await root.commit(async (tx) => {
 		const doc = await tx.doc(CursorDoc);
@@ -1310,6 +1359,7 @@ async function processEvent(root, ev) {
 		// never trigger ReadAfterWrite inside this atomic transaction.
 		const cancelSpecs = [];
 		const deletions = { escalations: [], snoozes: [] };
+		const detectiveAbortIds = [];
 
 		if (
 			type === "call_answered" ||
@@ -1325,6 +1375,13 @@ async function processEvent(root, ev) {
 					reason: type,
 				});
 				deletions.escalations.push(incidentId);
+			}
+			if (
+				(type === "call_answered" || type === "incident_closed") &&
+				incidentId &&
+				doc.investigations[incidentId] !== undefined
+			) {
+				detectiveAbortIds.push(doc.investigations[incidentId]);
 			}
 		} else if (type === "monitor_paused" && ev.monitor_id) {
 			const monitorId = ev.monitor_id;
@@ -1476,7 +1533,7 @@ async function processEvent(root, ev) {
 			};
 		}
 
-		return { snapshot: cloneCursor(doc), signalWarnings };
+		return { snapshot: cloneCursor(doc), signalWarnings, detectiveAbortIds };
 	}, ctx);
 
 	if (outcome) {
@@ -1484,6 +1541,7 @@ async function processEvent(root, ev) {
 		for (const warning of outcome.signalWarnings) {
 			logWarn(warning);
 		}
+		await abortDetectiveTasks(outcome.detectiveAbortIds);
 	}
 }
 
@@ -1756,7 +1814,6 @@ async function main() {
 				const events = Array.isArray(data?.events) ? data.events : [];
 
 				if (
-					events.length === 0 &&
 					typeof data?.head_seq === "number" &&
 					Number.isFinite(data.head_seq) &&
 					data.head_seq >= 0 &&

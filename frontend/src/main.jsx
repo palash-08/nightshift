@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -16,6 +16,7 @@ import {
   HardDrive,
   Headphones,
   History,
+  LoaderCircle,
   Mic,
   MicOff,
   Search,
@@ -146,17 +147,20 @@ function Orb({ phase }) {
 
 const serviceKey = (item) => `${item?.host_id || "default"}:${item?.id}`;
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9 _.:/()%-]{0,47}$/;
-const UNIT_RE = /^[a-zA-Z0-9@_.-]{1,80}\.service$/;
+const UNIT_RE = /^[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service$/;
 const APPROVE_WORDS = new Set([
   "confirm",
   "approve",
   "yes",
-  "ok",
-  "okay",
+  "yes approve",
   "haan",
-  "ha",
+  "haan kar de",
+  "haan restart kar de",
   "हाँ",
-  "कर दे",
+  "हां",
+  "हाँ कर दे",
+  "हाँ restart कर दे",
+  "हां restart कर दे",
 ]);
 const DENY_WORDS = new Set([
   "cancel",
@@ -164,8 +168,8 @@ const DENY_WORDS = new Set([
   "no",
   "stop",
   "nahi",
-  "nahin",
   "नहीं",
+  "नही",
 ]);
 const TERMINAL_STATUSES = new Set([
   "terminal",
@@ -173,6 +177,7 @@ const TERMINAL_STATUSES = new Set([
   "failed",
   "faulted",
   "cancelled",
+  "canceled",
   "aborted",
   "succeeded",
   "done",
@@ -180,11 +185,10 @@ const TERMINAL_STATUSES = new Set([
 ]);
 function normalizeReply(text) {
   return text
-    .trim()
     .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, " ")
+    .replaceAll(",", " ")
     .replace(/\s+/g, " ")
-    .trim();
+    .replace(/^[ .?!।]+|[ .?!।]+$/g, "");
 }
 function validateMonitorSpec(spec) {
   if (!spec.name) return "Enter a monitor name.";
@@ -247,28 +251,47 @@ function Health({
   disabled,
   activeId,
   activeHostId,
+  fleet,
+  busy,
   canSnooze,
   durableOnline,
 }) {
   const [pauseKey, setPauseKey] = useState(null);
+  const pauseTrigger = useRef(null);
+  const [filter, setFilter] = useState("All");
   const list = services || [];
   const dynamicById = Object.fromEntries(
     (monitors || []).map((m) => [serviceKey(m), m]),
   );
-  const activeKey = activeId
-    ? serviceKey({ host_id: activeHostId, id: activeId })
-    : null;
+  const scope = fleet ? " · All hosts" : "";
   const pauseMeta = pauseKey ? dynamicById[pauseKey] : null;
-  const pauseService = pauseKey
-    ? list.find((s) => serviceKey(s) === pauseKey)
-    : null;
   useEffect(() => {
     if (
       pauseKey &&
-      (pauseKey === activeKey || !pauseMeta || pauseMeta.paused)
+      (!pauseMeta || pauseMeta.id === activeId || pauseMeta.paused)
     )
       setPauseKey(null);
-  }, [pauseKey, activeKey, pauseMeta]);
+    if (!pauseKey && !disabled && pauseTrigger.current) {
+      pauseTrigger.current.focus();
+      pauseTrigger.current = null;
+    }
+  }, [pauseKey, activeId, pauseMeta, disabled]);
+  const large = list.length > 8;
+  const rank = (s) =>
+    dynamicById[serviceKey(s)]?.paused
+      ? 2
+      : s.status === "critical"
+        ? 0
+        : s.status === "unknown"
+          ? 1
+          : 3;
+  const visible = large
+    ? list
+        .filter(
+          (s) => filter === "All" || rank(s) === (filter === "Paused" ? 2 : 0),
+        )
+        .sort((a, b) => rank(a) - rank(b))
+    : list;
   const enabled = list.filter((s) => !dynamicById[serviceKey(s)]?.paused);
   const healthy = enabled.filter((s) => s.status === "healthy").length;
   const tone = !enabled.length
@@ -291,6 +314,7 @@ function Health({
       <div className="heading">
         <Activity />
         {onMonitorAction ? "Monitors" : "Service health"}
+        {busy && <Working />}
         <span className={"ml-auto tiny " + tone}>
           {!list.length
             ? "No monitors yet"
@@ -301,16 +325,33 @@ function Health({
                 : `${healthy}/${enabled.length} healthy`}
         </span>
       </div>
+      {large && (
+        <div className="filters" role="group" aria-label="Filter monitors">
+          {["All", "Failing", "Paused"].map((label) => (
+            <button
+              type="button"
+              key={label}
+              aria-pressed={filter === label}
+              onClick={() => setFilter(label)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className={
           "services" + (onMonitorAction || list.length === 1 ? " single" : "")
         }
       >
-        {list.map((s) => {
+        {large && !visible.length && (
+          <div className="empty">No matching monitors</div>
+        )}
+        {visible.map((s) => {
           const rowKey = serviceKey(s);
           const meta = dynamicById[rowKey];
           const Icon = kindIcon(s, meta);
-          const incident = Boolean(activeKey && rowKey === activeKey);
+          const locked = s.id === activeId;
           const displayName = s.name || meta?.name || s.id;
           const hostPrefix =
             s.host_id &&
@@ -318,7 +359,9 @@ function Health({
             !displayName.startsWith(`${s.host_id} · `)
               ? `${s.host_id} · `
               : "";
-          const actionLabel = `${hostPrefix}${displayName}`;
+          const actionLabel = fleet
+            ? `${meta?.name || displayName}${scope}`
+            : `${hostPrefix}${displayName}`;
           return (
             <div
               key={rowKey}
@@ -334,8 +377,12 @@ function Health({
               </span>
               <div className="service-meta">
                 <strong>{displayName}</strong>
-                {incident && (
-                  <span className="tiny confirm"> Active incident</span>
+                {locked && (
+                  <span className="tiny confirm">
+                    {fleet && activeHostId && activeHostId !== s.host_id
+                      ? "Locked by incident on " + activeHostId
+                      : "Active incident"}
+                  </span>
                 )}
                 <small>
                   <b className="dot" aria-hidden="true" />
@@ -354,6 +401,15 @@ function Health({
                       meta.kind?.toUpperCase(),
                       meta.interval && `${meta.interval}s`,
                       meta.target !== displayName && meta.target,
+                      meta.kind === "metric" &&
+                        Number.isFinite(meta.threshold) &&
+                        `Threshold ${meta.threshold}%`,
+                      meta.kind === "metric" &&
+                        meta.mount &&
+                        `Mount ${meta.mount}`,
+                      meta.paused &&
+                        Number.isFinite(meta.unpause_at) &&
+                        `Resumes ${new Date(meta.unpause_at).toLocaleString()}`,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -362,27 +418,29 @@ function Health({
               </div>
               {meta && onMonitorAction && (
                 <div className="service-actions ml-auto">
+                  {fleet && <span className="scope">All hosts</span>}
                   <button
                     type="button"
                     className="icon-btn"
-                    disabled={disabled || (incident && !meta.paused)}
+                    disabled={disabled || locked}
                     aria-label={
                       meta.paused
                         ? `Resume ${actionLabel}`
-                        : `Pause ${actionLabel}`
+                        : `Pause or snooze ${actionLabel}`
                     }
-                    onClick={() =>
-                      meta.paused
-                        ? onMonitorAction(meta.id, "resume")
-                        : setPauseKey(rowKey)
-                    }
+                    onClick={(event) => {
+                      if (meta.paused)
+                        return onMonitorAction(meta.id, "resume");
+                      pauseTrigger.current = event.currentTarget;
+                      setPauseKey(rowKey);
+                    }}
                   >
                     {meta.paused ? <Play /> : <Pause />}
                   </button>
                   <button
                     type="button"
                     className="icon-btn remove"
-                    disabled={disabled || incident}
+                    disabled={disabled || locked}
                     aria-label={`Remove ${actionLabel}`}
                     onClick={() => onMonitorAction(meta.id, "remove")}
                   >
@@ -394,9 +452,9 @@ function Health({
           );
         })}
       </div>
-      {pauseKey && pauseKey !== activeKey && pauseMeta && !pauseMeta.paused && (
+      {pauseMeta && pauseMeta.id !== activeId && !pauseMeta.paused && (
         <Sheet
-          title={"Pause " + (pauseService?.name || pauseMeta.name)}
+          title={"Pause or snooze " + pauseMeta.name + scope}
           close={() => setPauseKey(null)}
         >
           <div className="pause-options">
@@ -407,6 +465,8 @@ function Health({
               ["4h", 14400],
             ].map(([label, seconds]) => (
               <button
+                type="button"
+                aria-label={(seconds ? "Snooze " + label : label) + scope}
                 key={label}
                 disabled={disabled || (seconds > 0 && !canSnooze)}
                 onClick={() => {
@@ -584,7 +644,7 @@ function Sheet({ title, close, children }) {
       ref={ref}
       aria-label={title}
       onCancel={close}
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === ref.current) close();
       }}
     >
@@ -592,6 +652,7 @@ function Sheet({ title, close, children }) {
         <div className="heading">
           {title}
           <button
+            type="button"
             className="icon-btn ml-auto"
             aria-label="Close"
             onClick={close}
@@ -605,7 +666,16 @@ function Sheet({ title, close, children }) {
   );
 }
 
-function AddMonitor({ close, disabled, submit, onError }) {
+function Working() {
+  return (
+    <span role="status" className="working">
+      <LoaderCircle aria-hidden="true" />
+      <span className="sr-only">Working…</span>
+    </span>
+  );
+}
+
+function AddMonitor({ close, disabled, busy, submit, onError }) {
   const [kind, setKind] = useState("http");
   const [metric, setMetric] = useState("cpu_percent");
   const [error, setError] = useState("");
@@ -751,8 +821,12 @@ function AddMonitor({ close, disabled, submit, onError }) {
             {error}
           </p>
         )}
-        <button disabled={disabled || submitting} className="primary">
-          Add monitor
+        <button
+          type="submit"
+          disabled={disabled || submitting}
+          className="primary"
+        >
+          {busy || submitting ? "Working…" : "Add monitor"}
         </button>
       </form>
     </Sheet>
@@ -796,6 +870,7 @@ function Detective({ report, incidentId }) {
 
 function Recovery({
   title,
+  guidance,
   action = "Reload console",
   onClick = () => location.reload(),
 }) {
@@ -803,6 +878,7 @@ function Recovery({
     <div className="connecting">
       <section className="panel recovery" role="alert">
         <h2>{title}</h2>
+        {guidance && <p className="muted note">{guidance}</p>}
         <button className="primary" onClick={onClick}>
           {action}
         </button>
@@ -831,7 +907,7 @@ function binding(room) {
   ]);
 }
 
-function Approval({ pending: p, send, disabled, now }) {
+function Approval({ pending: p, send, disabled, now, fleet }) {
   if (!p) return null;
   const seconds = Number.isFinite(p.expires)
     ? Math.max(0, Math.ceil(p.expires - now / 1000))
@@ -841,7 +917,10 @@ function Approval({ pending: p, send, disabled, now }) {
   return (
     <div className="approval" role="region" aria-label="Approval required">
       <div>
-        <strong>{p.label}?</strong>{" "}
+        <strong>
+          {p.label}
+          {fleet && p.kind === "monitor" ? " · All hosts" : ""}?
+        </strong>{" "}
         <code className={urgent ? "block" : ""}>{seconds}s</code>
       </div>
       <button type="button" disabled={locked} onClick={() => send("deny")}>
@@ -861,8 +940,32 @@ function Approval({ pending: p, send, disabled, now }) {
   );
 }
 
+const outcomeLabels = {
+  approved: "Approved",
+  denied: "Denied",
+  expired: "Approval expired",
+  cancelled: "Approval cancelled",
+  blocked: "Request blocked",
+  safe: "Allowed",
+};
+
+function gateStatus(room) {
+  const { decision, pending } = room;
+  const outcome = decision?.outcome;
+  if (outcome && outcomeLabels[outcome]) return outcomeLabels[outcome];
+  if (pending)
+    return pending.expires * 1000 <= Date.now()
+      ? "Approval expired"
+      : "Awaiting approval";
+  if (outcome === "pending") return "Approval no longer active";
+  if (decision?.tier === "block") return "Request blocked";
+  if (decision?.tier === "safe") return "Allowed";
+  if (room.phase === "recovered") return "Recovery verified";
+  return decision ? "No active approval" : "Waiting for a request";
+}
+
 function Gate({ room }) {
-  const { decision: d, pending: p } = room;
+  const { decision: d } = room;
   return (
     <section className="panel gate">
       <div className="heading">
@@ -897,19 +1000,7 @@ function Gate({ room }) {
         </div>
       )}
       <p className="muted note">
-        {p
-          ? "Awaiting approval"
-          : !d
-            ? "Waiting for a request"
-            : d.tier === "block"
-              ? "Request blocked"
-              : d.tier === "safe"
-                ? "Allowed"
-                : room.phase === "recovered"
-                  ? room.monitor && !room.monitor.attempted
-                    ? "Recovery verified"
-                    : "Approved · Recovery verified"
-                  : "Approval required by policy"}
+        {gateStatus(room)}
         {d?.action &&
           !(
             room.monitor &&
@@ -1011,7 +1102,11 @@ function Audit({ audit }) {
           audit.map((entry, i) => (
             <div key={i} className="entry">
               <code>{clock(entry.at)}</code>
-              <b className={"dot " + entry.tier} role="img" aria-label={entry.tier || "info"} />
+              <b
+                className={"dot " + entry.tier}
+                role="img"
+                aria-label={entry.tier || "info"}
+              />
               <span>{entry.message}</span>
             </div>
           ))
@@ -1027,24 +1122,45 @@ function App() {
   const [expired, setExpired] = useState(false);
   if (expired)
     return (
-      <Recovery title="Authentication required" action="Reload / Sign in" />
+      <Recovery
+        title="Authentication required"
+        guidance="Sign in again with your Nightshift operator credentials. If your browser keeps using expired credentials, reopen this console in a private window."
+        action="Retry sign-in"
+      />
     );
   return <Console onExpired={() => setExpired(true)} />;
+}
+
+const POLL_STALE_MS = 15000;
+
+function StaleAge({ since }) {
+  const [time, setTime] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setTime(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <> · Last update {Math.max(0, Math.floor((time - since) / 1000))}s ago</>
+  );
 }
 
 function Console({ onExpired }) {
   const latestSeqRef = useRef(0);
   const serverEpochRef = useRef(null);
+  const retiredEpochsRef = useRef(new Set());
+  const lastSuccessAtRef = useRef(0);
+  const refreshRef = useRef(null);
   const snapshotRef = useRef(null);
   const addSubmittingRef = useRef(false);
   const [failed, setFailed] = useState(false);
   const [degraded, setDegraded] = useState(false);
+  const [streamBlocked, setStreamBlocked] = useState(false);
   const [originError, setOriginError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState("");
   const speech = useSpeaking();
 
-  function acceptSnapshot(next, resetSeq = false) {
+  function acceptSnapshot(next, source = "action") {
     if (
       typeof next?.phase !== "string" ||
       !Array.isArray(next.services) ||
@@ -1052,10 +1168,17 @@ function Console({ onExpired }) {
     )
       throw Error("Invalid console update.");
     const epoch = next.server_epoch ?? null;
-    if (resetSeq || (epoch !== null && epoch !== serverEpochRef.current)) {
+    if (retiredEpochsRef.current.has(epoch)) return false;
+    if (epoch !== serverEpochRef.current) {
+      // An HTTP action can finish after a restart. Only the live stream
+      // or a poll while disconnected can establish a different epoch.
+      if (epoch === null || (source !== "ws" && source !== "poll"))
+        return false;
+      if (serverEpochRef.current !== null)
+        retiredEpochsRef.current.add(serverEpochRef.current);
+      serverEpochRef.current = epoch;
       latestSeqRef.current = 0;
     }
-    if (epoch !== null) serverEpochRef.current = epoch;
     const seq = next.snapshot_seq;
     if (Number.isFinite(seq) && seq > 0) {
       if (seq < latestSeqRef.current) return false;
@@ -1077,12 +1200,15 @@ function Console({ onExpired }) {
   }
 
   async function request(url, options, controller = new AbortController()) {
-    const slow = url === "/api/transcribe" || url === "/api/briefing";
+    const mutation = options?.method === "POST" || options?.method === "DELETE";
     let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, slow ? 20000 : 12000);
+    const timeout = setTimeout(
+      () => {
+        timedOut = true;
+        controller.abort();
+      },
+      mutation ? 32000 : 12000,
+    );
     try {
       const response = await fetch(url, {
         ...options,
@@ -1131,10 +1257,9 @@ function Console({ onExpired }) {
       }
       return data;
     } catch (err) {
-      if (controller.signal.aborted) {
-        if (timedOut)
-          throw Error("Request timed out. Check the latest state.");
-        throw err;
+      if (timedOut) {
+        if (mutation && url !== "/api/transcribe") refreshRef.current?.();
+        throw Error("Request timed out. Check the latest state.");
       }
       throw err;
     } finally {
@@ -1163,12 +1288,14 @@ function Console({ onExpired }) {
     device = useRef(false);
   const [langChoice, setLangChoice] = useState(null);
   const lang =
-    langChoice ??
-    (room?.briefing?.lang === "hinglish" ? "hinglish" : "en-IN");
+    langChoice ?? (room?.briefing?.lang === "hinglish" ? "hinglish" : "en-IN");
   const [adding, setAdding] = useState(false);
   const addTrigger = useRef(null);
   const restoreFocus = useRef(false);
   const [spoken, setSpoken] = useState(null);
+  const [unread, setUnread] = useState(false);
+  const followTranscript = useRef(true);
+  const previousMessage = useRef(null);
   const phase = room?.phase,
     active = phase === "active";
   useEffect(() => {
@@ -1200,6 +1327,8 @@ function Console({ onExpired }) {
   const latest = room?.transcript.at(-1);
   const monitor = room?.monitor;
   const liveMode = Boolean(monitor);
+  const fleet = room?.hosts?.length > 1;
+  const resolved = phase === "recovered" && room?.last_resolved;
   const pausedKeys = new Set(
     (room?.monitors || []).filter((m) => m.paused).map(serviceKey),
   );
@@ -1215,6 +1344,12 @@ function Console({ onExpired }) {
     ),
   );
   const subject =
+    (resolved?.name &&
+      (fleet &&
+      resolved.host_id &&
+      !resolved.name.startsWith(`${resolved.host_id} · `)
+        ? `${resolved.host_id} · ${resolved.name}`
+        : resolved.name)) ||
     (activeServiceKey &&
       (room?.services.find((s) => serviceKey(s) === activeServiceKey)?.name ||
         room?.monitors?.find((m) => serviceKey(m) === activeServiceKey)
@@ -1227,10 +1362,31 @@ function Console({ onExpired }) {
         ? "Demo worker"
         : "HTTP service"
       : "Monitor");
-  useEffect(() => {
+  function jumpToLatest() {
     const transcript = transcriptRef.current;
     if (transcript) transcript.scrollTop = transcript.scrollHeight;
+    followTranscript.current = true;
+    setUnread(false);
+  }
+  useLayoutEffect(() => {
+    if (!transcriptRef.current || !latest || followTranscript.current)
+      jumpToLatest();
+    else if (previousMessage.current !== latest.id) setUnread(true);
+    previousMessage.current = latest?.id;
   }, [latest?.id, tab, phase]);
+  const countdown = Boolean(
+    room?.pending ||
+    room?.durable?.tasks?.some(
+      (t) => !TERMINAL_STATUSES.has(t.status) && t.wake_at > now,
+    ) ||
+    room?.monitors?.some((m) => m.paused && m.unpause_at > now),
+  );
+  useEffect(() => {
+    if (!countdown) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [countdown]);
   useEffect(() => setDraft(null), [active]);
   useEffect(() => {
     if (!notice) return;
@@ -1241,33 +1397,52 @@ function Console({ onExpired }) {
     let socket,
       retry,
       pollTimer,
+      staleTimer,
       deadline,
       failures = 0,
       alive = true,
       halted = false,
       wsActive = false,
       usingFallback = false,
+      reconcileQueued = false,
       probe;
     function schedulePoll() {
       clearTimeout(pollTimer);
       if (!alive || halted || wsActive) return;
       pollTimer = setTimeout(probeState, 5000);
     }
-    function probeState() {
-      if (!alive || halted || wsActive || probe) return;
+    function probeState(reconcile = false) {
+      if (!alive || halted || (wsActive && !reconcile)) return;
+      if (probe) {
+        if (reconcile) reconcileQueued = true;
+        return;
+      }
       probe = new AbortController();
       request("/api/state", { cache: "no-store" }, probe)
         .then((data) => {
-          if (!alive || halted || wsActive) return;
-          if (data && typeof data.phase === "string") {
-            acceptSnapshot(data);
-            usingFallback = true;
-            setDegraded(true);
-            setFailed(false);
-            setOnline(true);
-            setOriginError("");
-            schedulePoll();
+          if (!alive || halted) return;
+          if (wsActive) {
+            if (reconcile) acceptSnapshot(data);
+            return;
           }
+          if (!acceptSnapshot(data, "poll")) {
+            if (
+              usingFallback &&
+              retiredEpochsRef.current.has(data.server_epoch)
+            )
+              setOnline(false);
+            return;
+          }
+          usingFallback = true;
+          lastSuccessAtRef.current = Date.now();
+          clearTimeout(staleTimer);
+          staleTimer = setTimeout(() => {
+            if (usingFallback && !wsActive) setOnline(false);
+          }, POLL_STALE_MS);
+          setDegraded(true);
+          setFailed(false);
+          setOnline(true);
+          setOriginError("");
         })
         .catch((err) => {
           if (!alive || halted || wsActive) return;
@@ -1286,14 +1461,24 @@ function Console({ onExpired }) {
             warn(message);
             return;
           }
-          schedulePoll();
+          if (usingFallback) setOnline(false);
         })
         .finally(() => {
           probe = null;
+          if (reconcileQueued) {
+            reconcileQueued = false;
+            probeState(true);
+          } else schedulePoll();
         });
     }
-    function disconnect() {
+    function disconnect(event) {
       clearTimeout(deadline);
+      // Failed upgrades often surface as 1006 even when GET /api/state works.
+      if (
+        (!wsActive && event?.code === 1006) ||
+        [1008, 4401, 4403].includes(event?.code)
+      )
+        setStreamBlocked(true);
       wsActive = false;
       if (socket) {
         socket.onclose = socket.onmessage = socket.onerror = null;
@@ -1315,14 +1500,14 @@ function Console({ onExpired }) {
     }
     function connect() {
       if (!alive || halted) return;
-      let fresh = true;
       try {
         socket = new WebSocket(
           (location.protocol === "https:" ? "wss://" : "ws://") +
             location.host +
             "/api/live",
         );
-      } catch {
+      } catch (error) {
+        if (error.name === "SecurityError") setStreamBlocked(true);
         disconnect();
         return;
       }
@@ -1330,32 +1515,36 @@ function Console({ onExpired }) {
       socket.onmessage = (event) => {
         let accepted;
         try {
-          accepted = acceptSnapshot(JSON.parse(event.data), fresh);
+          accepted = acceptSnapshot(JSON.parse(event.data), "ws");
         } catch {
           disconnect();
           return;
         }
         if (!accepted) return;
-        fresh = false;
         wsActive = true;
         usingFallback = false;
+        lastSuccessAtRef.current = Date.now();
+        clearTimeout(staleTimer);
         clearTimeout(deadline);
         clearTimeout(pollTimer);
         failures = 0;
         setDegraded(false);
+        setStreamBlocked(false);
         setOriginError("");
         setFailed(false);
         setOnline(true);
       };
-      socket.onclose = socket.onerror = disconnect;
+      socket.onclose = disconnect;
     }
+    refreshRef.current = () => probeState(true);
     connect();
-    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       alive = false;
+      refreshRef.current = null;
       clearTimeout(retry);
+      clearTimeout(deadline);
+      clearTimeout(staleTimer);
       clearTimeout(pollTimer);
-      clearInterval(timer);
       probe?.abort();
       if (socket) {
         socket.onclose = socket.onmessage = socket.onerror = null;
@@ -1388,12 +1577,58 @@ function Console({ onExpired }) {
       latest.id !== lastPlayed.current
     ) {
       lastPlayed.current = latest.id;
-      speak(latest, room.live, warn, onExpired);
+      playLine(latest);
     }
   }, [latest?.id, phase, muted, room?.live]);
-  async function send(kind, value = "") {
-    if (!online || busy || binding(room) !== binding(snapshotRef.current))
-      return false;
+  function playLine(line) {
+    speak(
+      line,
+      room.live,
+      warn,
+      onExpired,
+      () => snapshotRef.current?.pending?.id,
+    );
+  }
+
+  function canMutate() {
+    return (
+      online &&
+      !busy &&
+      (!degraded || Date.now() - lastSuccessAtRef.current < POLL_STALE_MS) &&
+      binding(room) === binding(snapshotRef.current)
+    );
+  }
+
+  function applyReply(data, voice, explicit = false) {
+    const snapshot = data.snapshot ?? (data.phase ? data : null);
+    if (snapshot) acceptSnapshot(snapshot);
+    if (!voice) return;
+    // A heartbeat can supersede the snapshot without superseding its reply.
+    const current = snapshotRef.current;
+    if (
+      current.phase !== "standby" ||
+      (snapshot && snapshot.server_epoch !== current.server_epoch)
+    )
+      return;
+    const returned = snapshot?.transcript.at(-1);
+    const id = data.id ?? returned?.id;
+    const latest = current.transcript.at(-1);
+    const line =
+      latest?.id === id
+        ? latest
+        : current.briefing?.id === id && !latest
+          ? current.briefing
+          : null;
+    if (
+      id &&
+      line &&
+      (line.speaker === "Nightshift" || line === current.briefing)
+    )
+      setSpoken({ line, explicit });
+  }
+
+  async function send(kind, value = "", voice = false) {
+    if (!canMutate()) return false;
     if (kind === "approve" || kind === "deny") {
       if (!room.pending?.id || !(room.pending.expires * 1000 > Date.now())) {
         warn("Approval expired. Check the latest update.");
@@ -1415,7 +1650,7 @@ function Console({ onExpired }) {
         revision: room.revision,
         approval: room.pending?.id,
       });
-      if (data.snapshot || data.phase) acceptSnapshot(data.snapshot ?? data);
+      applyReply(data, voice);
       if (kind === "say" && binding(room) === binding(snapshotRef.current))
         setDraft(null);
       return true;
@@ -1428,16 +1663,19 @@ function Console({ onExpired }) {
   }
   useEffect(() => {
     if (!spoken) return;
-    if (phase === "standby" && !muted) {
-      lastPlayed.current = spoken.id;
-      speak(spoken, room?.live, warn, onExpired);
+    if (
+      phase === "standby" &&
+      (spoken.explicit || !muted) &&
+      (latest?.id ?? room.briefing?.id) === spoken.line.id
+    ) {
+      lastPlayed.current = spoken.line.id;
+      playLine(spoken.line);
     }
     setSpoken(null);
   }, [spoken, phase, muted, room?.live]);
 
   async function sendMonitorPrompt(text, voice = false) {
-    if (!online || busy || binding(room) !== binding(snapshotRef.current))
-      return false;
+    if (!canMutate()) return false;
     if (phase === "standby" && room.pending && text !== null) {
       const reply = normalizeReply(text);
       const decision = APPROVE_WORDS.has(reply)
@@ -1445,16 +1683,7 @@ function Console({ onExpired }) {
         : DENY_WORDS.has(reply)
           ? "deny"
           : null;
-      if (decision) {
-        const ok = await send(decision);
-        if (voice && ok) {
-          const line = snapshotRef.current?.transcript?.at(-1);
-          if (line?.speaker === "Nightshift") {
-            setSpoken(line);
-          }
-        }
-        return ok;
-      }
+      return decision ? send(decision, "", voice) : send("say", text, voice);
     }
     const briefing = text === null;
     if (voice) {
@@ -1470,11 +1699,7 @@ function Console({ onExpired }) {
             text,
             revision: room.revision,
           });
-      if (data.snapshot && !acceptSnapshot(data.snapshot)) return true;
-      const reply = data.snapshot?.transcript?.at(-1);
-      if (voice && (data.id || reply?.speaker === "Nightshift")) {
-        setSpoken(data.id && data.id !== reply?.id ? { id: data.id } : reply);
-      }
+      applyReply(data, voice, briefing);
       return true;
     } catch (e) {
       warn(e.message);
@@ -1484,11 +1709,14 @@ function Console({ onExpired }) {
     }
   }
   async function addMonitor(spec) {
-    if (addSubmittingRef.current) return false;
+    if (!canMutate() || addSubmittingRef.current) return false;
     addSubmittingRef.current = true;
     setBusy(true);
     try {
-      const data = await postJson("/api/monitors", spec);
+      const data = await postJson(
+        `/api/monitors?revision=${encodeURIComponent(room.revision)}`,
+        spec,
+      );
       if (data.snapshot) acceptSnapshot(data.snapshot);
       return true;
     } finally {
@@ -1497,11 +1725,12 @@ function Console({ onExpired }) {
     }
   }
   async function monitorAction(id, action, duration_sec) {
-    if (!online || busy) return;
+    if (!canMutate() || id === snapshotRef.current.monitor?.active_monitor_id)
+      return;
     if (
       action === "pause" &&
-      (id === snapshotRef.current.monitor?.active_monitor_id ||
-        (duration_sec && !snapshotRef.current.durable?.enabled))
+      duration_sec &&
+      !snapshotRef.current.durable?.enabled
     )
       return;
     warn("");
@@ -1529,29 +1758,17 @@ function Console({ onExpired }) {
       setBusy(false);
     }
   }
-  const callClip = useVoice(
-    room,
-    send,
-    warn,
-    online,
-    busy,
-    request,
-    room ? binding(room) : "",
-  );
+  const callClip = useVoice(room, send, warn, online, busy, request, active);
   const standby =
     liveMode && room.live && phase === "standby" && tab === "Chat";
-  // Heartbeats rotate room.revision. Keep a single-shot recording valid only
-  // while this standby session remains visible and connected.
   const standbyClip = useVoice(
-    standby
-      ? { phase: "active", live: true, revision: binding(room) }
-      : { phase: "off" },
+    room,
     (_, text) => sendMonitorPrompt(text, true),
     warn,
     online,
     busy,
     request,
-    standby ? binding(room) : "",
+    standby,
   );
   const clip = standby ? standbyClip : callClip;
   if (!room && failed)
@@ -1680,8 +1897,8 @@ function Console({ onExpired }) {
             disabled={disabled || !!room.pending}
             onClick={() => sendMonitorPrompt(null, true)}
           >
-            <Headphones />
-            Briefing
+            {busy ? <LoaderCircle className="spin" /> : <Headphones />}
+            {busy ? "Working…" : "Briefing"}
           </button>
           <div role="group" aria-label="Briefing language">
             {[
@@ -1700,7 +1917,15 @@ function Console({ onExpired }) {
           </div>
         </div>
       )}
-      <div ref={transcriptRef} className="transcript" aria-live="polite">
+      <div
+        ref={transcriptRef}
+        className="transcript"
+        onScroll={({ currentTarget: el }) => {
+          followTranscript.current =
+            el.scrollHeight - el.clientHeight - el.scrollTop <= 80;
+          if (followTranscript.current) setUnread(false);
+        }}
+      >
         {liveMode && !room.transcript.length && phase === "standby" && (
           <div className="quiet">
             <Orb phase={phase} />
@@ -1727,8 +1952,14 @@ function Console({ onExpired }) {
             className={line.speaker === "You" ? "line mine" : "line"}
             key={line.id}
           >
-            {!liveMode && <strong>{line.speaker}</strong>}
-            {line.text}
+            <span aria-live="polite">
+              {liveMode ? (
+                <span className="sr-only">{line.speaker}: </span>
+              ) : (
+                <strong>{line.speaker}</strong>
+              )}
+              {line.text}
+            </span>
             {(!liveMode || room.live) && line.speaker === "Nightshift" && (
               <button
                 type="button"
@@ -1748,7 +1979,7 @@ function Console({ onExpired }) {
                   enableSound();
                   setAudio(true);
                   lastPlayed.current = line.id;
-                  speak(line, room.live, warn, onExpired);
+                  playLine(line);
                 }}
               >
                 {speech?.id === line.id ? (
@@ -1765,6 +1996,11 @@ function Console({ onExpired }) {
           </div>
         ))}
       </div>
+      {unread && (
+        <button type="button" className="jump-latest" onClick={jumpToLatest}>
+          Jump to latest ↓
+        </button>
+      )}
       {active && room.live && (
         <div className="voice-mode">
           <button
@@ -1787,10 +2023,14 @@ function Console({ onExpired }) {
                 starting: "Opening mic…",
                 recording: "Recording…",
                 speaking: "Hearing you…",
-                processing: "Processing…",
-                listening: room.pending
-                  ? "Reply after the prompt"
-                  : "Listening · speak to interrupt",
+                transcribing: "Transcribing…",
+                dispatching: "Sending…",
+                listening:
+                  room.pending && speech
+                    ? "Reply after the prompt"
+                    : speech
+                      ? "Listening · speak to interrupt"
+                      : "Listening",
               }[clip.state]
             }
           </span>
@@ -1842,7 +2082,7 @@ function Console({ onExpired }) {
               setDraft(null);
           }}
         >
-          {(active || standby) && (
+          {room.live && (active || standby) && (
             <button
               type="button"
               disabled={busy || clip.loading || !online || clip.automatic}
@@ -1887,11 +2127,11 @@ function Console({ onExpired }) {
             }
           />
           <button
-            aria-label="Send"
+            aria-label={busy ? "Working…" : "Send"}
             className="send"
             disabled={disabled || !input.trim()}
           >
-            <Send />
+            {busy ? <Working /> : <Send />}
           </button>
           {active && (
             <button
@@ -1931,12 +2171,19 @@ function Console({ onExpired }) {
             }
             title={
               degraded
-                ? "WebSocket unavailable; using HTTP polling fallback"
+                ? "Live updates unavailable. Checking for updates over HTTP."
                 : undefined
             }
           >
             <b className="dot" aria-hidden="true" />
             {online ? (degraded ? "Polling" : "Connected") : "Reconnecting"}
+            {degraded &&
+              online &&
+              streamBlocked &&
+              " · Live stream blocked (check origin/auth)"}
+            {!online && lastSuccessAtRef.current > 0 && (
+              <StaleAge since={lastSuccessAtRef.current} />
+            )}
           </div>
           {liveMode && sound}
           {!liveMode && (
@@ -1965,7 +2212,7 @@ function Console({ onExpired }) {
                   aria-current={tab === label ? "page" : undefined}
                   onClick={() => setTab(label)}
                 >
-                  <Icon />
+                  {label === "Monitors" && busy ? <Working /> : <Icon />}
                   {label}
                   {label === "Monitors" && hasCritical && (
                     <b
@@ -1976,15 +2223,8 @@ function Console({ onExpired }) {
                   )}
                   {label === "Activity" &&
                     (room.pending ||
-                      room.durable?.tasks?.some((t) =>
-                        [
-                          "sleeping",
-                          "running",
-                          "pending",
-                          "waiting",
-                          "completing",
-                          "scheduled",
-                        ].includes(t.status),
+                      room.durable?.tasks?.some(
+                        (t) => !TERMINAL_STATUSES.has(t.status),
                       )) && (
                       <b
                         className="dot confirm"
@@ -1997,6 +2237,7 @@ function Console({ onExpired }) {
             </nav>
             {ringing && <div role="alert">{actions}</div>}
             <Approval
+              fleet={fleet}
               pending={room.pending}
               send={send}
               disabled={disabled}
@@ -2050,6 +2291,7 @@ function Console({ onExpired }) {
                       )}
                       {adding && (
                         <AddMonitor
+                          busy={busy}
                           close={() => setAdding(false)}
                           disabled={
                             disabled || !room.live || !!room.pending || ringing
@@ -2065,6 +2307,8 @@ function Console({ onExpired }) {
                         onMonitorAction={monitorAction}
                         activeId={monitor.active_monitor_id}
                         activeHostId={room.incident_host_id}
+                        fleet={fleet}
+                        busy={busy}
                         canSnooze={room.durable?.enabled}
                         durableOnline={room.durable?.online}
                         disabled={

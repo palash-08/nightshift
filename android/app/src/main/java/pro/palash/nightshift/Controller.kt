@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,7 +52,7 @@ data class DurableTask(
     val wakeAt: Long?,
     val targetId: String?,
 ) {
-    val active get() = status !in setOf("terminal", "completed", "cancelled", "failed", "aborted")
+    val active get() = status.lowercase() !in setOf("terminal", "completed", "cancelled", "canceled", "failed", "aborted")
 }
 
 data class Detective(
@@ -71,7 +72,16 @@ data class Durable(
 )
 
 data class Reminder(val id: String, val message: String, val incidentId: String, val at: Long?)
-data class Briefing(val id: String, val text: String, val lang: String, val at: Long?)
+data class Briefing(
+    val id: String,
+    val text: String,
+    val lang: String,
+    val at: Long?,
+    val spoken: String? = null,
+    val approvalId: String? = null,
+    val approvalExpires: Double? = null,
+)
+data class LastResolved(val name: String, val hostId: String? = null)
 
 data class Room(
     val revision: String,
@@ -99,6 +109,7 @@ data class Room(
     val briefing: Briefing? = null,
     val snapshotSeq: Long = 0,
     val incidentId: String? = null,
+    val lastResolved: LastResolved? = null,
 ) {
     val canChat get() = phase == "active" || (monitor && phase != "ringing")
     val supportsVoice get() = live && canChat
@@ -116,6 +127,13 @@ data class Room(
         ?: incidentHostId?.let { host -> hosts.firstOrNull { it.id == host }?.id }
         ?: hosts.firstOrNull { !it.online }?.id
         ?: hosts.singleOrNull()?.id ?: "Nightshift alert"
+    val resolvedTitle get() = lastResolved?.let { resolved ->
+        if (resolved.hostId != null && hosts.size > 1 && !resolved.name.startsWith("${resolved.hostId} · ")) {
+            "${resolved.hostId} · ${resolved.name}"
+        } else {
+            resolved.name
+        }
+    }
 }
 
 data class Decision(
@@ -123,6 +141,7 @@ data class Decision(
     val source: String,
     val probabilities: Map<String, Double>,
     val action: String? = null,
+    val outcome: String? = null,
 )
 
 data class AuditEntry(
@@ -163,16 +182,21 @@ data class Line(
     val id: String,
     val speaker: String,
     val text: String,
+    val spoken: String? = null,
+    val approvalId: String? = null,
+    val approvalExpires: Double? = null,
 )
 
 internal class MonitorRejected(val detail: String, val code: Int = 0) : IOException(detail)
+internal class SpeechUnavailable(val detail: String, val code: Int = 0) : IOException(detail)
 
 private val APPROVE_PHRASES = setOf(
-    "confirm", "approve", "yes", "ok", "okay", "haan", "ha", "हाँ", "हां", "कर दे",
-    "yes approve", "haan kar de", "हाँ कर दे",
+    "approve", "confirm", "yes", "yes approve",
+    "haan", "haan kar de", "haan restart kar de",
+    "हाँ", "हां", "हाँ कर दे", "हाँ restart कर दे", "हां restart कर दे",
 )
 private val DENY_PHRASES = setOf(
-    "cancel", "deny", "no", "stop", "nahi", "nahin", "नहीं", "नही",
+    "deny", "no", "cancel", "stop", "nahi", "नहीं", "नही",
 )
 private val REPLY_PUNCT = Regex("[.,!?;:'\"“”‘’()\\[\\]{}।]+")
 private val REPLY_SPACE = Regex("\\s+")
@@ -309,15 +333,15 @@ class Controller(url: String, password: String, private val onExpired: (Controll
 
     fun addMonitor(
         name: String, kind: String, target: String, interval: Int,
-        threshold: Double? = null, mount: String? = null,
+        threshold: Double? = null, mount: String? = null, revision: String,
     ): PromptResult = postPrompt(
-        "/api/monitors",
+        "/api/monitors?revision=${encodeQuery(revision)}",
         JSONObject().put("name", name).put("kind", kind).put("target", target)
             .put("interval", interval).put("threshold", threshold).put("mount", mount),
     )
 
     fun pauseMonitor(id: String, revision: String, durationSec: Int): PromptResult {
-        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val encoded = encodePath(id)
         return postPrompt(
             "/api/monitors/$encoded/pause",
             JSONObject().put("revision", revision).put("duration_sec", durationSec),
@@ -328,10 +352,10 @@ class Controller(url: String, password: String, private val onExpired: (Controll
         postPrompt("/api/briefing", JSONObject().put("lang", lang))
 
     fun monitorAction(room: Room, id: String, action: String): PromptResult {
-        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val encoded = encodePath(id)
         val raw =
             if (action == "remove") {
-                val rev = java.net.URLEncoder.encode(room.revision, "UTF-8")
+                val rev = encodeQuery(room.revision)
                 execute(request("/api/monitors/$encoded?revision=$rev").delete().build()).toString(Charsets.UTF_8)
             } else {
                 val body = JSONObject().put("revision", room.revision).toString().toByteArray(Charsets.UTF_8)
@@ -348,7 +372,7 @@ class Controller(url: String, password: String, private val onExpired: (Controll
     // Stop cancels just this download, leaving the live socket and any pending action alone.
     suspend fun speech(id: String): ByteArray = suspendCancellableCoroutine { result ->
         check(!closed && !isExpired)
-        val call = client.newCall(request("/api/speech/$id").get().build())
+        val call = client.newCall(request("/api/speech/${encodePath(id)}").get().build())
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -359,7 +383,20 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                 result.resumeWith(runCatching {
                     response.use {
                         if (it.code == 401) expire()
-                        if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                        if (!it.isSuccessful) {
+                            val detail = if (it.code in DETAIL_STATUSES) parseErrorDetail(it) else null
+                            if (it.code == 404 || it.code == 409) {
+                                val useful = detail?.takeIf { text ->
+                                    !(it.code == 404 && text.equals("Not Found", ignoreCase = true))
+                                }
+                                throw SpeechUnavailable(
+                                    useful ?: "That reply is no longer current. Check the latest message.",
+                                    it.code,
+                                )
+                            }
+                            if (!detail.isNullOrEmpty()) throw MonitorRejected(detail, it.code)
+                            throw IOException("HTTP ${it.code}")
+                        }
                         readBounded(it, maxAudioBytes)
                     }
                 })
@@ -419,9 +456,10 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                 if (!response.isSuccessful) {
                     if (response.code == 401) expire()
                     val path = request.url.encodedPath
-                    if ((path == "/api/monitors" || path.startsWith("/api/monitors/")) &&
-                        response.code in setOf(400, 403, 409, 422)
-                    ) {
+                    val detailedEndpoint = path == "/api/monitors" || path.startsWith("/api/monitors/") ||
+                        path == "/api/events" || path == "/api/transcribe" ||
+                        path == "/api/briefing" || path.startsWith("/api/speech/")
+                    if (detailedEndpoint && response.code in DETAIL_STATUSES) {
                         val detail = parseErrorDetail(response)
                         if (!detail.isNullOrEmpty()) throw MonitorRejected(detail, response.code)
                     }
@@ -467,6 +505,11 @@ class Controller(url: String, password: String, private val onExpired: (Controll
         private val WAV = "audio/wav".toMediaType()
         private val MP4 = "audio/mp4".toMediaType()
         private val LOCAL_HTTP = setOf("localhost", "127.0.0.1", "10.0.2.2")
+        private val DETAIL_STATUSES = setOf(400, 403, 409, 413, 422, 429, 502)
+
+        private fun encodeQuery(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+        private fun encodePath(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
         private fun oneShot(bytes: ByteArray, type: MediaType): RequestBody =
             object : RequestBody() {
@@ -563,7 +606,19 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                     Reminder(it.optString("id"), it.optString("message"), it.optString("incident_id"), it.longOrNull("at"))
                 },
                 briefing = json.optJSONObject("briefing")?.let {
-                    Briefing(it.optString("id"), it.optString("text"), it.optString("lang"), it.longOrNull("at"))
+                    Briefing(
+                        id = it.optString("id"),
+                        text = it.optString("text"),
+                        lang = it.optString("lang"),
+                        at = it.longOrNull("at"),
+                        spoken = it.stringOrNull("spoken")?.takeIf(String::isNotBlank),
+                        approvalId = it.stringOrNull("approval_id")?.takeIf(String::isNotBlank),
+                        approvalExpires = it.number("approval_expires"),
+                    )
+                },
+                lastResolved = json.optJSONObject("last_resolved")?.let {
+                    val name = it.stringOrNull("name")?.takeIf(String::isNotBlank) ?: return@let null
+                    LastResolved(name = name, hostId = it.stringOrNull("host_id")?.takeIf(String::isNotBlank))
                 },
             )
         }
@@ -648,6 +703,7 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                 source = source,
                 probabilities = parseProbabilities(item),
                 action = item.stringOrNull("action")?.takeIf { it.isNotBlank() },
+                outcome = item.stringOrNull("outcome")?.takeIf { it.isNotBlank() }?.lowercase(),
             )
         }
 
@@ -741,6 +797,9 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                     id = item.getString("id"),
                     speaker = item.getString("speaker"),
                     text = item.getString("text"),
+                    spoken = item.stringOrNull("spoken")?.takeIf(String::isNotBlank),
+                    approvalId = item.stringOrNull("approval_id")?.takeIf(String::isNotBlank),
+                    approvalExpires = item.number("approval_expires"),
                 )
             }
     }

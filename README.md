@@ -28,6 +28,8 @@ npm --prefix frontend run build
 
 Open [the console](http://127.0.0.1:8000) to connect to the controller. Without a key, use text or quick replies; Nightshift uses local safety rules and browser speech where available.
 
+For the 90-second chaos demo, run [`deploy/run-sandbox.sh`](deploy/run-sandbox.sh). It starts the unauthenticated in-memory sandbox controller on `http://127.0.0.1:8200` (`NIGHTSHIFT_MONITOR=0`) and privately loads `SARVAM_API_KEY` from the environment, repo `.env`, or `/etc/nightshift/controller.env` without printing it.
+
 > **Keep the default room private.** Without monitoring mode enabled, each controller process hosts one shared room without authentication. Anyone with access can read transcripts, approve actions, reset the room and spend configured API credits. Restarting the server clears the room.
 
 ## Enable Sarvam
@@ -41,6 +43,8 @@ Copy [the environment template](.env.example) to `.env` in the repository root. 
 | [Saaras v4](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/rest-api) | Transcribes voice clips (both on-call and standby Chat) in code-mixed mode. |
 | [Prism](https://docs.sarvam.ai/api-reference/decisions/systemone) | Scores destructiveness, reversibility and risk in a single request (including dedicated monitor-edit questions). The console shows the returned probabilities. |
 | [Bulbul v4 Flash](https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul) | Speaks incident diagnoses, approval prompts, standby replies, and voice briefings, with browser speech as a fallback. |
+
+The live voice pipeline uses the direct `saaras:v4` (`codemix`) + `sarvam-105b` + `bulbul:v4-flash` architecture from the [hackathon brief](nightshift-spec.md), with the browser handling calls and barge-in. Sarvam Voice Agents (Samvaad) is not provisioned in this build.
 
 ### Speak to Nightshift
 
@@ -63,5 +67,7 @@ Prism can veto a proposed action. It cannot expand the local allowlist or waive 
 ## Development
 
 With the backend running, use `npm --prefix frontend run dev` for Vite hot reload. Vite proxies HTTP and WebSocket traffic to the backend.
+
+Verification in this repository is static and manual; there is no automated test suite. Check the Go agent with `gofmt`, `go vet ./...`, and `go build`, check `orchestrator/worker.mjs` with `node --check`, validate deploy scripts with `bash -n`, and exercise voice, monitoring, and alert flows manually. `deploy/build-release.sh` performs the agent vet/build, orchestrator syntax check, and frontend build (skipping Android with `SKIP_ANDROID=1` or when the SDK/Android project is missing).
 
 For a private phone setup, restrict access to trusted devices and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to provide HTTPS for the loopback server. For unattended Linux deployment (`systemd` hardening, `/healthz` & `/readyz`, online SQLite backups, cross-host agent installer, and release artifacts), see [deploy/README.md](deploy/README.md), the [Android app guide](docs/android.md), [private monitor setup](docs/real-hosts.md) and [original hackathon brief](nightshift-spec.md).

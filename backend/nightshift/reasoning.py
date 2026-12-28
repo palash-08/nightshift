@@ -56,7 +56,8 @@ _COMMAND = re.compile(
 _AUTHORIZE = re.compile(
     r"""(?ix)
     \b(?:i(?:'ll|\s+will|\s+have)?\s+|please\s+|you\s+should\s+)(?:restart(?:ed|ing)?|rebooted|killed|wiped)\b|^restart\s
-    |\b(?:approve|authorized|executing|running\s+the\s+command)\b
+    |\b(?:approve|confirm|authori[sz]e[ds]?|executing|running\s+the\s+command)\b
+    |\b(?:say|type|tap|click|reply|press|run)\s+(?:with\s+)?["'“”‘’]?(?:yes|cancel|deny)\b
     """
 )
 
@@ -340,7 +341,6 @@ async def briefing(provider, facts: dict | str, lang: str = "en-IN") -> str:
         _validate_spoken(text, 400, "briefing")
         if (
             len(text.split()) >= 45
-            or _AUTHORIZE.search(text)
             or re.search(r"[\[\]<>|$]|^[-+]\s", text)
             or (
                 lang == "hinglish"
@@ -440,13 +440,19 @@ def _clean_transcript(transcript: Any) -> list[dict[str, str]]:
             text = ""
         if not isinstance(speaker, str) or not isinstance(text, str):
             raise TypeError("Invalid transcript")
+        # Do not replay historical diagnostic dumps as conversational context.
+        if item.get("approval_id") or re.search(
+            r"(?i)\b(?:log snippet|journalctl|traceback|set-cookie|cookie|authorization)\s*:",
+            text,
+        ):
+            continue
         cleaned.append(
             {
-                "speaker": speaker.strip()[:80],
-                "text": text.strip()[:MAX_TURN_CHARS],
+                "speaker": redact_secrets(speaker).strip()[:80],
+                "text": redact_secrets(text).strip()[:MAX_TURN_CHARS],
             }
         )
-    return redact_fields(cleaned)
+    return cleaned
 
 
 def _message_content(data: Any) -> str:
@@ -530,8 +536,6 @@ def _parse_monitor_intent(content: str) -> dict:
 def _parse_answer(content: str) -> str:
     text = content.strip()
     _validate_spoken(text, MAX_ANSWER, "answer")
-    if _COMMAND.search(text) or _AUTHORIZE.search(text):
-        raise ValueError("Invalid answer")
     return text
 
 
@@ -541,7 +545,7 @@ def _validate_spoken(text: str, limit: int, name: str) -> None:
     sentences = [part for part in _SENTENCE_SPLIT.split(text) if part.strip()]
     if not sentences or len(sentences) > 2:
         raise ValueError(f"Invalid {name}")
-    if _COMMAND.search(text):
+    if _COMMAND.search(text) or _AUTHORIZE.search(text):
         raise ValueError(f"Invalid {name}")
 
 

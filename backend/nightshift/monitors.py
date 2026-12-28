@@ -22,7 +22,8 @@ MAX_PROBES_PER_HOST = MAX_MONITORS
 
 METRICS = frozenset({"cpu_percent", "memory_percent", "disk_percent"})
 ALLOWED_MOUNTS = frozenset({"/", "/home", "/var", "/tmp"})
-UNIT_RE = re.compile(r"^[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service$")
+# Match the agent's service allowlist. Leading dots and option prefixes are invalid.
+UNIT_RE = re.compile(r"\A[a-zA-Z0-9@_][a-zA-Z0-9@_.-]{0,79}\.service\Z")
 NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 _.:/()%-]{0,47}$")
 MONITOR_ID_RE = re.compile(r"^[a-f0-9]{12,32}$")
 METADATA_HOSTS = frozenset(
@@ -257,12 +258,24 @@ def is_unsafe_monitor_prompt(text: str) -> bool:
     return bool(UNSAFE_PROMPT.search(text))
 
 
+def is_monitor_question(text: str) -> bool:
+    return text.rstrip().endswith("?") or bool(
+        re.match(
+            r"^\s*(?:please\s+)?(?:is|are|was|were|what|why|how|when|did|does|can|could|show|tell|check)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | None:
     """Deterministic fallback parser when no LLM provider is configured."""
     raw = text.strip()
     lower = raw.lower()
+    if is_monitor_question(raw):
+        return None
     if re.search(
-        r"\b(?:(?:list|show)\b.*\b(?:monitors|checks)|what are you watching|active monitors)\b|^list$",
+        r"\b(?:list\b.*\b(?:monitors|checks)|active monitors)\b|^list$",
         lower,
     ):
         return {"intent": "list_monitors"}
@@ -293,7 +306,9 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
                     )
                     duration_sec = min(86400, duration_sec)
                     body = body[: dur_match.start()].strip()
-            body = re.sub(r"(?i)\s+(?:monitor|check)$", "", body).strip()
+            body = re.sub(
+                r"(?i)^(?:monitor|check)\s+|\s+(?:monitor|check)$", "", body
+            ).strip()
             target = _find_monitor(monitors, body.lower())
             return {
                 "intent": intent,
@@ -302,10 +317,13 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
                 "duration_sec": duration_sec,
             }
 
-    url_match = re.search(r"(https?://\S+)", raw, re.IGNORECASE)
-    if url_match and re.search(
-        r"\b(watch|monitor|track|add|alert|check|ping)\b", lower
+    if not re.match(
+        r"^(?:please\s+)?(?:watch|monitor|track|add|alert|notify)\s+", lower
     ):
+        return None
+
+    url_match = re.search(r"(https?://\S+)", raw, re.IGNORECASE)
+    if url_match:
         url = url_match.group(1).rstrip(".,;)")
         try:
             host = urlsplit(url).hostname or "HTTP check"
@@ -321,7 +339,7 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
         }
 
     tcp_match = re.search(
-        r"\b(?:watch|monitor|track|add|alert|check)\b.*?\b([a-zA-Z0-9.-]+):(\d{1,5})\b",
+        r"\b([a-zA-Z0-9.-]+):(\d{1,5})\b",
         raw,
         re.IGNORECASE,
     )
@@ -336,7 +354,7 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
         }
 
     port_match = re.search(
-        r"\b(?:watch|monitor|track|add|alert|check)\b.*?\bport\s+(\d{1,5})\b",
+        r"\bport\s+(\d{1,5})\b",
         raw,
         re.IGNORECASE,
     )
@@ -352,9 +370,7 @@ def fallback_monitor_intent(text: str, monitors: list[MonitorSpec]) -> dict | No
         }
 
     metric_match = re.search(r"\b(cpu|ram|memory|disk)\b", lower)
-    if metric_match and re.search(
-        r"\b(watch|monitor|track|add|alert|above|over|hits|exceeds|>)\b", lower
-    ):
+    if metric_match:
         word = metric_match.group(1)
         metric = (
             "cpu_percent"
@@ -414,13 +430,16 @@ def find_monitor_match(monitors: list[MonitorSpec], query: str) -> MonitorSpec |
 def _find_monitor(monitors: list[MonitorSpec], query: str) -> MonitorSpec | None:
     if not query:
         return None
+    exact, partial = [], []
     for m in monitors:
-        if m.id == query or m.name.lower() == query or m.target.lower() == query:
+        if m.id == query:
             return m
-    for m in monitors:
-        if query in m.name.lower() or query in m.target.lower():
-            return m
-    return None
+        if query in (m.name.lower(), m.target.lower()):
+            exact.append(m)
+        elif query in m.name.lower() or query in m.target.lower():
+            partial.append(m)
+    matches = exact or partial
+    return matches[0] if len(matches) == 1 else None
 
 
 def _extract_interval(lower: str, default: int) -> int:
@@ -447,12 +466,17 @@ _CONTROL = re.compile(
 )
 _CREDENTIAL = re.compile(
     r"""(?ix)
-    \b(?:authorization|proxy-authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?[^\s,;"']+
+    \b(?:set-cookie|cookie|proxy-authorization|authorization|x-api-key|x-auth-token)
+        ["']?\s*:\s*[^\r\n]+
+    |\b(?:authorization|proxy-authorization)["']?\s*=\s*["']?(?:(?:bearer|basic)\s+)?[^\s,;"']+
     |\bbearer\s+[a-z0-9._~+/=-]+
     |(?<![a-z])basic\s+[a-z0-9+/=]{12,}
+    |\beyJ[a-z0-9_-]*\.[a-z0-9_-]+\.[a-z0-9_-]*
     |(?:\b|_)(?:api[-_]?subscription[-_]?key|api[-_]?key|password|passwd|pwd|
-        (?:access[-_]?|refresh[-_]?)?token|secret(?:[-_]?access[-_]?key)?|signature)
-        ["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&"']+)
+        (?:access|refresh|auth|csrf|session|id)?[-_]?token|(?:client|app)?[-_]?secret(?:[-_]?(?:access[-_]?)?key)?|
+        private[-_]?key|session(?:[-_]?id)?|(?:connect\.)?sid|jsessionid|phpsessid|
+        cookie|signature|sig|key)
+        ["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)
     |\bsk-[a-z0-9_-]+
     |\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b
     |(?<=://)[^/\s@]+@
@@ -471,7 +495,8 @@ def redact_secrets(text: str) -> str:
         value = os.getenv(key)
         if value and len(value) >= 8:
             text = text.replace(value, "[redacted]")
-    return _CREDENTIAL.sub("[redacted]", _CONTROL.sub(" ", text))
+    # Match headers before flattening line breaks, so all cookie pairs are removed.
+    return _CONTROL.sub(" ", _CREDENTIAL.sub("[redacted]", text))
 
 
 def redact_fields(value):

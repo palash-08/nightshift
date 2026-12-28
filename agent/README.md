@@ -40,12 +40,12 @@ export NIGHTSHIFT_AGENT_TOKEN="replace-with-shared-secret"
 
 ## Dynamic Monitor Probes
 
-Synced monitors are executed with a max concurrency of `4`, `2s` timeouts, and a `5s` minimum interval:
+Synced monitors are executed with a max concurrency of `4`, `2s` timeouts (`2.5s` shared for systemd), and a `5s` minimum interval:
 
 - `http` — `GET` expecting `200 OK` (no redirects, no userinfo, cloud metadata hosts blocked, response body discarded up to `4 KB`).
 - `tcp` — TCP dial check (`host:port`, cloud metadata hosts blocked).
 - `metric` — `cpu_percent`, `memory_percent`, and `disk_percent` read directly from `/proc/stat`, `/proc/meminfo`, and `syscall.Statfs` with brief caching and zero subprocess forks.
-- `systemd` — read-only `systemctl is-active <unit>` for validated `*.service` units. On failure transition only, fetches up to `15` lines / `2 KB` of sanitized `journalctl` output for diagnosis.
+- `systemd` — read-only `systemctl is-active <unit>` for validated `*.service` units. `systemctl` and `journalctl` share a `2.5s` deadline. While a failing check has not yet captured a non-empty log, each unhealthy probe retries up to `15` lines / `2 KB` of sanitized `journalctl` output until one is captured; the retry state resets once the unit is healthy, removed, or reconfigured.
 
 Each probe result includes a `checked_at` timestamp so cached readings reported on faster heartbeats are never double-counted toward failure or recovery thresholds.
 

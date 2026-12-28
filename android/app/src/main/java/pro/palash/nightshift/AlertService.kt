@@ -3,6 +3,8 @@ package pro.palash.nightshift
 import android.app.Activity
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +17,7 @@ import androidx.compose.runtime.setValue
 internal object Shift {
     var api by mutableStateOf<Controller?>(null)
     var connected by mutableStateOf(false)
+    var polling by mutableStateOf(false)
     var session: SessionHolder? = null
     var latest: Room? = null
     var action by mutableStateOf<AlertAction?>(null)
@@ -58,6 +61,7 @@ internal object Shift {
         val old = api
         api = null
         connected = false
+        polling = false
         latest = null
         action = null
         policy.update(null, false)
@@ -80,7 +84,10 @@ class AlertActionActivity : Activity() {
 }
 
 class AlertService : Service() {
-    companion object { const val STOP = "pro.palash.nightshift.STOP_ALERTS" }
+    companion object {
+        const val STOP = "pro.palash.nightshift.STOP_ALERTS"
+        private const val POLL_INTERVAL_MS = 30_000L
+    }
     private val notices by lazy { AlertNotifications(this) }
     private val handler = Handler(Looper.getMainLooper())
     private var cancel: (() -> Unit)? = null
@@ -88,6 +95,11 @@ class AlertService : Service() {
     private var generation = 0
     private var lastStartId = 0
     private var waitingForFrame = false
+    private var authSuspectCount = 0
+    private var pollMode = false
+    private var wsAuthRejected = false
+    private var reconnectRunnable: Runnable? = null
+    private var pollRunnable: Runnable? = null
     private val renderCallback: () -> Unit = ::render
     private val stopCallback: () -> Unit = { stopSelf(lastStartId) }
     private val fallback = Runnable {
@@ -102,7 +114,9 @@ class AlertService : Service() {
         if (intent?.action == STOP || Shift.api == null || !notices.available()) {
             Shift.end()
             stopSelf(startId)
-        } else if (foreground(false, startId)) {
+        } else if (foreground(false, startId, polling = false)) {
+            authSuspectCount = 0
+            pollMode = false
             Shift.stop = stopCallback
             Shift.render = renderCallback
             render()
@@ -111,9 +125,15 @@ class AlertService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun foreground(connected: Boolean, startId: Int? = null): Boolean = try {
-        startForeground(1001, notices.ongoing(connected))
+    private fun foreground(connected: Boolean, startId: Int? = null, polling: Boolean = false): Boolean = try {
+        val notification = notices.ongoing(connected, polling)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1001, notification)
+        }
         Shift.connected = connected
+        Shift.polling = polling
         true
     } catch (e: RuntimeException) {
         Log.w("AlertService", "Unable to start foreground alerts", e)
@@ -123,34 +143,106 @@ class AlertService : Service() {
         false
     }
 
+    private fun clearScheduledReconnect() {
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    private fun clearScheduledPoll() {
+        pollRunnable?.let { handler.removeCallbacks(it) }
+        pollRunnable = null
+    }
+
+    private fun enterPollingMode(api: Controller, id: Int) {
+        if (pollMode || id != generation || Shift.api !== api || api.isExpired) return
+        pollMode = true
+        clearScheduledReconnect()
+        cancel?.invoke()
+        cancel = null
+        if (!foreground(true, polling = true)) return
+        schedulePoll(api, id)
+    }
+
+    private fun schedulePoll(api: Controller, id: Int) {
+        clearScheduledPoll()
+        val task = Runnable {
+            if (!pollMode || generation != id || Shift.api !== api || api.isExpired) return@Runnable
+            Thread({
+                if (!pollMode || generation != id || Shift.api !== api || api.isExpired) return@Thread
+                val state = runCatching { api.state() }.getOrNull()
+                handler.post {
+                    if (!pollMode || generation != id || Shift.api !== api || api.isExpired) return@post
+                    if (state != null) {
+                        Shift.publish(api, state)
+                        if (!Shift.connected || !Shift.polling) {
+                            if (!foreground(true, polling = true)) return@post
+                        }
+                    } else {
+                        if (!foreground(false, polling = true)) return@post
+                    }
+                    schedulePoll(api, id)
+                }
+            }, "nightshift-poll").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        pollRunnable = task
+        handler.postDelayed(task, POLL_INTERVAL_MS)
+    }
+
     private fun connect() {
         val api = Shift.api ?: return
         val id = ++generation
+        pollMode = false
+        wsAuthRejected = false
+        clearScheduledReconnect()
+        clearScheduledPoll()
         cancel?.invoke()
         cancel = api.watch({ room ->
             handler.post {
                 if (id != generation || Shift.api !== api || api.isExpired) return@post
                 retry = 1000
-                if (!Shift.connected && !foreground(true)) return@post
+                authSuspectCount = 0
+                pollMode = false
+                if (!Shift.connected || Shift.polling) {
+                    if (!foreground(true, polling = false)) return@post
+                }
                 Shift.publish(api, room)
             }
         }, {
             handler.post {
-                if (id != generation || Shift.api !== api || api.isExpired) return@post
-                if (!foreground(false)) return@post
+                if (id != generation || Shift.api !== api || api.isExpired || pollMode) return@post
+                if (!foreground(false, polling = false)) return@post
+                val delayMs = if (wsAuthRejected) retry.coerceAtLeast(5_000L) else retry
                 // Preserve the last known alert until the controller actually clears it.
-                handler.postDelayed({
-                    if (generation == id && Shift.api === api && !api.isExpired) connect()
-                }, retry)
-                retry = (retry * 2).coerceAtMost(30000)
+                val task = Runnable {
+                    reconnectRunnable = null
+                    if (generation == id && Shift.api === api && !api.isExpired && !pollMode) connect()
+                }
+                reconnectRunnable = task
+                handler.postDelayed(task, delayMs)
+                retry = if (wsAuthRejected) {
+                    (retry * 2).coerceAtLeast(10_000L).coerceAtMost(POLL_INTERVAL_MS)
+                } else {
+                    (retry * 2).coerceAtMost(POLL_INTERVAL_MS)
+                }
             }
         }, {
+            handler.post {
+                if (id == generation && Shift.api === api && !api.isExpired) wsAuthRejected = true
+            }
             Thread({
                 if (generation == id && Shift.api === api && !api.isExpired) {
-                    runCatching {
-                        val state = api.state()
+                    val state = runCatching { api.state() }.getOrNull()
+                    if (state != null) {
                         handler.post {
-                            if (generation == id && Shift.api === api && !api.isExpired) Shift.publish(api, state)
+                            if (generation != id || Shift.api !== api || api.isExpired) return@post
+                            Shift.publish(api, state)
+                            authSuspectCount++
+                            if (authSuspectCount >= 2 && !pollMode) {
+                                enterPollingMode(api, id)
+                            }
                         }
                     }
                 }
@@ -190,6 +282,9 @@ class AlertService : Service() {
 
     override fun onDestroy() {
         generation++
+        pollMode = false
+        clearScheduledReconnect()
+        clearScheduledPoll()
         handler.removeCallbacksAndMessages(null)
         cancel?.invoke()
         val isCurrent = Shift.stop === stopCallback

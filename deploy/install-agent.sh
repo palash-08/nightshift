@@ -45,7 +45,10 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if ! id -u nightshift-agent >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin nightshift-agent
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin nightshift-agent
+fi
+if ! getent group nightshift-agent >/dev/null 2>&1; then
+  groupadd --system nightshift-agent
 fi
 
 install -o root -g root -m 0755 "$BIN_SRC" /usr/local/bin/nightshift-agent

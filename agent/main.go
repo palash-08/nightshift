@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -94,6 +95,7 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 	demo := fs.Bool("demo", false, "Supervise a disposable demo HTTP worker on 127.0.0.1:18990")
 	dynamicOnly := fs.Bool("dynamic", false, "Run only controller-synced dynamic monitors (no base -url probe)")
 	demoWorker := fs.Bool("demo-worker", false, "Internal mode: run the disposable demo HTTP worker on 127.0.0.1:18990")
+	parentPID := fs.Int("parent-pid", 0, "Internal mode: expected parent PID for -demo-worker")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -123,11 +125,15 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "-demo and -demo-worker cannot be combined")
 			return 2
 		}
+		if *parentPID < 0 {
+			fmt.Fprintln(stderr, "-parent-pid must be zero or a positive PID")
+			return 2
+		}
 		if strings.TrimSpace(getenv(tokenEnvVar)) != "" {
 			fmt.Fprintf(stderr, "refusing to start demo worker with %s set\n", tokenEnvVar)
 			return 1
 		}
-		if err := runDemoWorker(ctx, demoWorkerAddr); err != nil {
+		if err := runDemoWorker(ctx, demoWorkerAddr, *parentPID); err != nil {
 			fmt.Fprintf(stderr, "demo worker error: %v\n", err)
 			return 1
 		}
@@ -196,7 +202,7 @@ func runCLI(args []string, getenv func(string) string, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "failed to locate executable: %v\n", err)
 			return 1
 		}
-		sup = newWorkerSupervisor(exe, []string{"-demo-worker"}, nil)
+		sup = newWorkerSupervisor(exe, []string{"-demo-worker", "-parent-pid", strconv.Itoa(os.Getpid())}, nil)
 		if err := sup.Start(); err != nil {
 			fmt.Fprintf(stderr, "failed to start demo worker: %v\n", err)
 			return 1

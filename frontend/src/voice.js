@@ -8,6 +8,8 @@ let playback,
   activeObjectUrl = null,
   speechAbort = null,
   speechLine = null,
+  speechTimer,
+  synthReadyAt = 0,
   synthSpeaking = false,
   playToken = 0,
   context,
@@ -43,7 +45,16 @@ export function useSpeaking() {
   useEffect(() => {
     speakingListeners.add(setActive);
     setActive(speechState());
-    return () => speakingListeners.delete(setActive);
+    const hidden = () => {
+      if (document.hidden) silence();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", silence);
+    return () => {
+      speakingListeners.delete(setActive);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", silence);
+    };
   }, []);
   return active;
 }
@@ -55,28 +66,42 @@ function revokeObjectUrl() {
   }
 }
 
+function releasePlayer() {
+  if (player) {
+    player.onended = null;
+    player.onerror = null;
+    player.pause();
+  }
+  playback = null;
+  revokeObjectUrl();
+  player?.removeAttribute("src");
+}
+
 export function silence() {
   playToken++;
-  if (speechAbort) {
-    speechAbort.abort();
-    speechAbort = null;
-  }
+  clearTimeout(speechTimer);
+  speechAbort?.abort();
+  speechAbort = null;
+  if (synthSpeaking || window.speechSynthesis?.speaking)
+    synthReadyAt = Date.now() + 50;
   synthSpeaking = false;
   window.speechSynthesis?.cancel();
-  if (playback) {
-    playback.onended = null;
-    playback.onerror = null;
-    playback.pause();
-    playback = null;
-  }
-  revokeObjectUrl();
+  releasePlayer();
   notifySpeaking();
 }
 
 export function enableSound() {
   if (window.AudioContext) {
-    context ??= new AudioContext();
-    context.resume().catch(() => {});
+    try {
+      if (!context || context.state === "closed") {
+        context = new AudioContext();
+        framesReady = undefined;
+      }
+      context.resume().catch(() => {});
+    } catch {
+      // Text and HTML audio can still work without a Web Audio context.
+      context = undefined;
+    }
   }
   if (typeof Audio === "undefined") return;
   if (!player) {
@@ -124,73 +149,101 @@ export function ring() {
   }
 }
 
-export function speak(line, live, warn, onExpired) {
+export function speak(line, live, warn, onExpired, getPendingId) {
   silence();
+  if (document.hidden) return;
   speechLine = line;
   const token = playToken;
-  const fallback = () => {
-    if (token !== playToken) return;
-    if (line.approval_expires && Date.now() >= line.approval_expires * 1000) {
-      notifySpeaking();
-      return warn("This approval has expired. Check the current request.");
+  function current() {
+    if (token !== playToken) return false;
+    if (
+      (line.approval_expires != null &&
+        Date.now() >= line.approval_expires * 1000) ||
+      (line.approval_id && line.approval_id !== getPendingId?.())
+    ) {
+      silence();
+      warn("That approval is no longer active. Check the current request.");
+      return false;
     }
-    if (!window.speechSynthesis || !line.spoken) {
+    return true;
+  }
+  const fallback = () => {
+    if (!current()) return;
+    if (
+      !window.speechSynthesis ||
+      typeof SpeechSynthesisUtterance === "undefined" ||
+      !line.spoken
+    ) {
       notifySpeaking();
       return warn("Audio unavailable. Follow the transcript.");
     }
     const speech = new SpeechSynthesisUtterance(line.spoken);
     speech.lang = "en-IN";
-    speech.onstart = () => {
-      if (token === playToken) {
-        synthSpeaking = true;
-        notifySpeaking();
-      }
-    };
-    speech.onend = () => {
-      if (token === playToken) {
-        synthSpeaking = false;
-        notifySpeaking();
-      }
-    };
-    speech.onerror = (e) => {
+    const finish = () => {
       if (token !== playToken) return;
+      clearTimeout(speechTimer);
       synthSpeaking = false;
       notifySpeaking();
+    };
+    speech.onend = finish;
+    speech.onerror = (e) => {
+      if (token !== playToken) return;
+      finish();
       if (!["interrupted", "canceled"].includes(e.error))
         warn("Audio paused. Tap Listen.");
     };
     synthSpeaking = true;
     notifySpeaking();
-    try {
-      window.speechSynthesis.speak(speech);
-    } catch {
-      synthSpeaking = false;
-      notifySpeaking();
-      warn("Audio unavailable. Follow the transcript.");
-    }
+    const start = () => {
+      if (!current()) return;
+      const limit = Math.max(4000, (line.spoken || "").length * 120);
+      speechTimer = setTimeout(() => {
+        if (token !== playToken) return;
+        if (!window.speechSynthesis.speaking) finish();
+        else speechTimer = setTimeout(silence, limit);
+      }, limit);
+      try {
+        window.speechSynthesis.speak(speech);
+      } catch {
+        finish();
+        warn("Audio unavailable. Follow the transcript.");
+      }
+    };
+    const delay = synthReadyAt - Date.now();
+    if (delay > 0) speechTimer = setTimeout(start, delay);
+    else start();
   };
   if (!live) return fallback();
   const controller = new AbortController();
   speechAbort = controller;
   notifySpeaking();
+  let timedOut = false;
+  speechTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 12000);
   let fallbackStarted = false;
   const failed = (err) => {
     if (token !== playToken || fallbackStarted) return;
     fallbackStarted = true;
+    clearTimeout(speechTimer);
     speechAbort = null;
-    if (playback) {
-      playback.onended = null;
-      playback.onerror = null;
-      playback.pause();
-      playback = null;
+    releasePlayer();
+    if (!timedOut && err?.name === "AbortError") {
+      notifySpeaking();
+      return;
     }
-    revokeObjectUrl();
     if (err?.name === "NotAllowedError") {
       notifySpeaking();
       warn("Playback blocked by browser. Tap Listen to retry.");
       return;
     }
-    warn("Bulbul unavailable. Using device speech.");
+    if (!current()) return;
+    warn(
+      timedOut
+        ? "Speech timed out. Using device speech."
+        : "Bulbul unavailable. Using device speech.",
+    );
     fallback();
   };
   fetch("/api/speech/" + encodeURIComponent(line.id), {
@@ -210,7 +263,9 @@ export function speak(line, live, warn, onExpired) {
       }
       if (!response.ok) throw Error("Speech request failed");
       const blob = await response.blob();
-      if (token !== playToken) return;
+      if (!current()) return;
+      if (timedOut) return failed();
+      clearTimeout(speechTimer);
       speechAbort = null;
       if (!player) {
         player = new Audio();
@@ -223,21 +278,17 @@ export function speak(line, live, warn, onExpired) {
       playback = player;
       player.onended = () => {
         if (token === playToken && playback === player) {
-          playback = null;
-          revokeObjectUrl();
+          releasePlayer();
           notifySpeaking();
         }
       };
       player.onerror = () => failed();
       notifySpeaking();
+      if (!current()) return;
       await player.play();
       playerUnlocked = true;
     })
-    .catch((err) => {
-      if (controller.signal.aborted || token !== playToken) return;
-      speechAbort = null;
-      failed(err);
-    });
+    .catch(failed);
 }
 
 const constraints = {
@@ -248,17 +299,29 @@ const RECORDER_MIME_TYPES = [
   "audio/webm;codecs=opus",
   "audio/webm",
   "audio/ogg;codecs=opus",
+  "audio/ogg",
   "audio/mp4",
+  "audio/wav",
 ];
+const ALLOWED_AUDIO = new Set([
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/wav",
+]);
 
-export function useVoice(room, send, warn, online, busy, request, sessionKey) {
+export function useVoice(room, send, warn, online, busy, request, enabled) {
   const [state, setState] = useState("off");
   const [remaining, setRemaining] = useState(20);
   const session = useRef(null);
   const latest = useRef();
-  latest.current = { room, send, busy, online };
-  const active = room?.phase === "active" && online;
-  const key = sessionKey ?? room?.revision;
+  const active = enabled && online;
+  const key = JSON.stringify([
+    room?.phase,
+    room?.incident_id,
+    room?.pending?.id,
+  ]);
+  latest.current = { room, send, busy, online, key };
 
   function stop() {
     const current = session.current;
@@ -283,6 +346,7 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
       current.node.disconnect();
       current.source.disconnect();
     }
+    if (current.audioContext) current.audioContext.onstatechange = null;
     current.stream?.getTracks().forEach((track) => track.stop());
     setRemaining(20);
     setState("off");
@@ -303,7 +367,13 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
 
   useEffect(() => {
     const current = session.current;
-    if (!current || current.automatic || !active) return;
+    if (
+      !current ||
+      current.automatic ||
+      !active ||
+      current.stage === "dispatching"
+    )
+      return;
     stop();
     warn("Incident changed. Recording cancelled.");
   }, [key]);
@@ -313,13 +383,24 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
     if (!current || !current.automatic || !current.turns) return;
     current.turns.reset();
     current.ignoreUntil = performance.now() + 300;
-    if (!current.sending) setState("listening");
-  }, [room?.revision]);
+    if (current.stage === "capturing") setState("listening");
+  }, [key]);
 
   async function submit(current, body) {
-    current.sending = true;
-    const { room: origin, send: dispatch } = latest.current;
-    setState("processing");
+    if (
+      body.size === 0 ||
+      !ALLOWED_AUDIO.has(body.type.split(";")[0].trim().toLowerCase())
+    ) {
+      stop();
+      return warn(
+        body.size === 0
+          ? "Clip too short. Hold and speak briefly."
+          : "Unsupported recording format. Use another browser or type a reply.",
+      );
+    }
+    current.stage = "transcribing";
+    const origin = latest.current.key;
+    setState("transcribing");
     try {
       const { text } = await request(
         "/api/transcribe",
@@ -328,13 +409,15 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
       );
       if (session.current !== current) return;
       if (
-        latest.current.room?.revision !== origin?.revision ||
+        latest.current.key !== origin ||
         latest.current.busy ||
         !latest.current.online
       )
         return warn("Incident changed. Please repeat your request.");
-      if (text) await dispatch("say", text);
-      else warn("No speech detected. Try again.");
+      if (!text) return warn("No speech detected. Try again.");
+      current.stage = "dispatching";
+      setState("dispatching");
+      await latest.current.send("say", text);
     } catch (err) {
       if (session.current === current) {
         stop();
@@ -346,7 +429,7 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
       }
     } finally {
       if (session.current === current) {
-        current.sending = false;
+        current.stage = "capturing";
         if (current.automatic) setState("listening");
         else stop();
       }
@@ -359,7 +442,7 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
     const turns = new Turns(context.sampleRate);
     Object.assign(current, { source, node, turns, ignoreUntil: 0 });
     node.port.onmessage = ({ data }) => {
-      if (session.current !== current || current.sending) return;
+      if (session.current !== current || current.stage !== "capturing") return;
       const { room, busy, online } = latest.current;
       const playing = speaking();
       // Never let an approval prompt, replay or its echo confirm a change.
@@ -396,12 +479,20 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
       return warn(
         "Add a Sarvam key for voice messages. Text and quick replies work now.",
       );
-    if (!navigator.mediaDevices)
+    if (!navigator.mediaDevices?.getUserMedia)
       return warn("Use HTTPS or localhost for microphone access.");
+    if (!automatic && typeof MediaRecorder === "undefined")
+      return warn(
+        "Voice recording is unavailable in this browser. Type a reply instead.",
+      );
     warn("");
     enableSound();
     if (!automatic) silence();
-    const current = { automatic, abort: new AbortController() };
+    const current = {
+      automatic,
+      abort: new AbortController(),
+      stage: "capturing",
+    };
     session.current = current;
     setState("starting");
     try {
@@ -415,21 +506,39 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
         if (session.current === current) stop();
       };
       if (automatic) {
-        if (!context?.audioWorklet) {
+        if (!context?.audioWorklet || typeof AudioWorkletNode === "undefined") {
           stop();
           warn("Hands-free voice requires AudioWorklet support.");
           return;
         }
+        current.audioContext = context;
+        context.onstatechange = () => {
+          if (
+            session.current === current &&
+            current.audioContext.state !== "running"
+          ) {
+            stop();
+            warn("Hands-free audio interrupted. Tap Hands-free to restart.");
+          }
+        };
         await context.resume();
         if (session.current !== current) return;
-        framesReady ??= context.audioWorklet
-          .addModule("/frames.js")
-          .catch((error) => {
-            framesReady = undefined;
-            throw error;
-          });
-        await framesReady;
-        if (session.current === current) listen(current);
+        if (context.state !== "running") {
+          stop();
+          return warn("Audio is suspended. Tap Hands-free to retry.");
+        }
+        try {
+          framesReady ??= context.audioWorklet.addModule("/frames.js");
+          await framesReady;
+          if (session.current === current) listen(current);
+        } catch {
+          framesReady = undefined;
+          if (session.current !== current) return;
+          stop();
+          warn(
+            "Could not load the hands-free audio worklet. Use the mic or type a reply.",
+          );
+        }
         return;
       }
       const mimeType =
@@ -452,7 +561,7 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
           submit(
             current,
             new Blob(chunks, {
-              type: recorder.mimeType || mimeType || "audio/webm",
+              type: chunks[0]?.type || recorder.mimeType || mimeType || "",
             }),
           );
       };
@@ -466,9 +575,17 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
       current.timer = setTimeout(() => {
         if (recorder.state === "recording") recorder.stop();
       }, 20000);
-    } catch {
+    } catch (err) {
       if (session.current !== current) return;
       stop();
+      if (err?.name === "NotAllowedError")
+        return warn(
+          "Microphone access denied. Allow microphone access in your browser settings.",
+        );
+      if (err?.name === "NotFoundError")
+        return warn(
+          "No microphone found. Connect a microphone or type a reply.",
+        );
       warn("Microphone unavailable. Check permissions or type a reply.");
     }
   }
@@ -479,7 +596,10 @@ export function useVoice(room, send, warn, online, busy, request, sessionKey) {
     stop,
     automatic: Boolean(session.current?.automatic),
     recording: state === "recording" || state === "speaking",
-    loading: state === "starting" || state === "processing",
+    loading:
+      state === "starting" ||
+      state === "transcribing" ||
+      state === "dispatching",
     toggle: () => {
       if (state === "recording") {
         if (session.current?.recorder?.state === "recording")
