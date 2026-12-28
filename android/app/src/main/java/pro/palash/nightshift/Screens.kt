@@ -3,36 +3,35 @@ package pro.palash.nightshift
 import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.focus.onFocusChanged
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -53,6 +53,14 @@ private val Scenarios = listOf(
     Triple("nginx_502", "Break Nginx", "502"),
     Triple("cpu_99", "Spike CPU", "99%"),
     Triple("disk_100", "Fill disk", "100%"),
+)
+
+private val BRIEFING_LANGUAGES = listOf(
+    "EN" to "en-IN",
+    "Hinglish" to "hinglish",
+    "हिन्दी" to "hi-IN",
+    "मराठी" to "mr-IN",
+    "தமிழ்" to "ta-IN",
 )
 
 @Composable
@@ -80,7 +88,7 @@ fun ConnectScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .midnight(hero = true)
+                .parchment()
                 .displayCutoutPadding().statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -93,12 +101,12 @@ fun ConnectScreen(
                 Spacer(Modifier.width(12.dp))
                 Heading("Nightshift")
                 Spacer(Modifier.weight(1f))
-                Badge("v${BuildConfig.VERSION_NAME}", Lavender)
+                Badge("v${BuildConfig.VERSION_NAME}", Title, fill = Accent)
             }
             Skyline("Connect your fleet", "Manage alerts by voice.")
             CardPanel {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Controller URL", color = Faint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Controller URL", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     NightField(
                         value = url,
                         onValue = { url = it; localError = null },
@@ -108,7 +116,7 @@ fun ConnectScreen(
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Password (optional)", color = Faint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Password (optional)", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     NightField(
                         value = password,
                         onValue = { password = it },
@@ -124,7 +132,7 @@ fun ConnectScreen(
             Primary(if (busy) "Connecting…" else "Connect", !busy, Modifier.fillMaxWidth()) { submit() }
             Text(
                 "Your password stays in memory for this session.",
-                color = Faint,
+                color = Muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -253,13 +261,13 @@ fun IncidentScreen(
         }
 
         val critical = room.services.any { !it.paused && it.status == "critical" }
-        val health = when {
-            offline -> Rose
-            !room.monitor -> Lavender
-            critical -> Rose
-            room.monitor && (!room.agentOnline || !room.anyHostOnline) || room.hosts.any { !it.online } -> Amber
-            room.services.isNotEmpty() && room.services.all { it.paused || it.status == "unknown" } -> Amber
-            else -> Mint
+        val (health, healthTint) = when {
+            offline -> Block to BlockTint
+            !room.monitor -> Muted to Accent
+            critical -> Block to BlockTint
+            room.monitor && (!room.agentOnline || !room.anyHostOnline) || room.hosts.any { !it.online } -> Confirm to ConfirmTint
+            room.services.isNotEmpty() && room.services.all { it.paused || it.status == "unknown" } -> Confirm to ConfirmTint
+            else -> Safe to SafeTint
         }
         LaunchedEffect(hasAlert, room.incidentId, room.reminder?.id, tab, resumed) {
             if (hasAlert && tab == AppTab.Chat && resumed) {
@@ -270,16 +278,26 @@ fun IncidentScreen(
         if (leaving) {
             AlertDialog(
                 onDismissRequest = { leaving = false },
+                containerColor = Panel,
+                titleContentColor = Title,
+                textContentColor = Ink,
                 title = { Text("Disconnect this phone?") },
                 text = { Text("Background alerts and voice will stop on this phone. The controller will keep running.") },
-                confirmButton = { TextButton(enabled = !busy, onClick = { leaving = false; disconnect() }) {
-                    Text("Disconnect", color = Rose)
-                } },
-                dismissButton = { TextButton(onClick = { leaving = false }) { Text("Stay connected") } },
+                confirmButton = {
+                    TextButton(enabled = !busy, onClick = { leaving = false; disconnect() }) {
+                        Text("Disconnect", color = Block)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { leaving = false }) { Text("Stay connected", color = Title) }
+                },
             )
         }
-        BoxWithConstraints(Modifier.fillMaxSize().midnight().displayCutoutPadding().statusBarsPadding()
-            .navigationBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().parchment().displayCutoutPadding().statusBarsPadding()
+                .navigationBarsPadding().imePadding(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
             if (deviceLocked) {
                 if (room.phase == "ringing") {
                     Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
@@ -301,7 +319,7 @@ fun IncidentScreen(
                     ) {
                         BrandMark(56.dp)
                         Heading("Nightshift")
-                        Caption("Unlock to view incident details.", Faint)
+                        Caption("Unlock to view incident details.", Muted)
                     }
                 }
                 return@BoxWithConstraints
@@ -310,67 +328,103 @@ fun IncidentScreen(
             val short = maxHeight < 470.dp
             Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
                 if (!short || !keyboard || tab != AppTab.Chat) Row(
-                    Modifier.fillMaxWidth().padding(start = if (compact) 12.dp else 18.dp, end = 4.dp, top = if (keyboard) 0.dp else 8.dp, bottom = 5.dp),
+                    Modifier.fillMaxWidth().padding(
+                        start = if (compact) 12.dp else 18.dp,
+                        end = 4.dp,
+                        top = if (keyboard) 0.dp else 8.dp,
+                        bottom = 5.dp,
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!compact) BrandMark(36.dp)
                     Column(Modifier.weight(1f).padding(start = if (compact) 0.dp else 11.dp)) {
-                        Text("Nightshift", color = Ink, fontSize = 18.sp, letterSpacing = (-.5).sp,
-                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "Nightshift", color = Title, fontSize = 18.sp, letterSpacing = (-.4).sp,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Dot(health, pulse = health == Mint)
-                            Text(when {
-                                offline -> "Reconnecting"
-                                !room.monitor -> "Sandbox"
-                                critical -> "Check failing"
-                                !room.anyHostOnline -> "No hosts online"
-                                room.hosts.any { !it.online } -> "Host offline"
-                                !room.agentOnline -> "Waiting for agent"
-                                health == Amber -> "No active readings"
-                                else -> "Connected"
-                            }, color = health, fontSize = 12.sp, lineHeight = 16.sp,
-                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Dot(healthTint, pulse = health == Safe)
+                            Text(
+                                when {
+                                    offline -> "Reconnecting"
+                                    !room.monitor -> "Sandbox"
+                                    critical -> "Check failing"
+                                    !room.anyHostOnline -> "No hosts online"
+                                    room.hosts.any { !it.online } -> "Host offline"
+                                    !room.agentOnline -> "Waiting for agent"
+                                    health == Confirm -> "No active readings"
+                                    else -> "Connected"
+                                },
+                                color = health, fontSize = 12.sp, lineHeight = 16.sp,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     if (room.live) IconButton(onClick = toggleMute) {
-                        Symbol(if (muted) Glyph.Muted else Glyph.Audio, if (muted) Amber else Ink, 22.dp,
-                            if (muted) "Unmute spoken replies" else "Mute spoken replies")
+                        Symbol(
+                            if (muted) Glyph.Muted else Glyph.Audio,
+                            if (muted) Confirm else Ink,
+                            22.dp,
+                            if (muted) "Unmute spoken replies" else "Mute spoken replies",
+                        )
                     }
-                    val alertTone = if (!alerts) Faint else if (polling) Cyan else if (connected) Mint else Amber
-                    Box(Modifier.heightIn(min = 48.dp).clip(Pill).clickable(!locked, role = Role.Button,
-                        onClickLabel = if (alerts) "Stop background alerts" else "Enable background alerts",
-                        onClick = toggleAlerts), contentAlignment = Alignment.Center) {
-                        Row(Modifier.clip(Pill).background(alertTone.copy(.12f)).padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Symbol(Glyph.Bell, alertTone, 16.dp)
-                            Text(if (!alerts) "Off" else if (polling) "Poll" else if (connected) "On" else "Sync",
-                                color = alertTone, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    val (alertText, alertTint) = when {
+                        !alerts -> Muted to Muted
+                        polling -> Title to Accent
+                        connected -> Safe to SafeTint
+                        else -> Confirm to ConfirmTint
+                    }
+                    Box(
+                        Modifier.heightIn(min = 48.dp).clip(Pill).clickable(
+                            !locked, role = Role.Button,
+                            onClickLabel = if (alerts) "Stop background alerts" else "Enable background alerts",
+                            onClick = toggleAlerts,
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            Modifier.clip(Pill)
+                                .background(if (!alerts) Control else alertTint.copy(alpha = 0.12f))
+                                .border(1.dp, if (!alerts) Stroke else alertTint.copy(alpha = 0.24f), Pill)
+                                .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Symbol(Glyph.Bell, alertText, 16.dp)
+                            Text(
+                                if (!alerts) "Off" else if (polling) "Poll" else if (connected) "On" else "Sync",
+                                color = alertText, fontSize = 13.sp, maxLines = 1, softWrap = false,
+                            )
                         }
                     }
                     Box {
-                        IconButton(onClick = { menu = true }) { Symbol(Glyph.More, Faint, 24.dp, "Session options") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Raised) {
+                        IconButton(onClick = { menu = true }) { Symbol(Glyph.More, Muted, 24.dp, "Session options") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Panel) {
                             if (!room.monitor && room.phase != "standby") {
-                                DropdownMenuItem(text = { Text("Reset sandbox") }, enabled = !locked,
-                                    leadingIcon = { Symbol(Glyph.History, Lavender) },
-                                    onClick = { menu = false; event("reset", "") })
+                                DropdownMenuItem(
+                                    text = { Text("Reset sandbox", color = Ink) }, enabled = !locked,
+                                    leadingIcon = { Symbol(Glyph.History, Title) },
+                                    onClick = { menu = false; event("reset", "") },
+                                )
                             }
-                            DropdownMenuItem(text = { Text("Disconnect", color = Rose) }, enabled = !busy,
-                                leadingIcon = { Symbol(Glyph.Exit, Rose) },
-                                onClick = { menu = false; leaving = true })
+                            DropdownMenuItem(
+                                text = { Text("Disconnect", color = Block) }, enabled = !busy,
+                                leadingIcon = { Symbol(Glyph.Exit, Block) },
+                                onClick = { menu = false; leaving = true },
+                            )
                         }
                     }
                 }
                 if ((!keyboard || tab != AppTab.Chat) && !(short && pending != null)) {
                     NavigationTabs(tab, critical, pending != null || room.durable?.tasks?.any { it.active } == true, ::navigate)
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Cyan, trackColor = Raised)
-                else HorizontalDivider(thickness = 2.dp, color = Stroke)
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Title, trackColor = Raised)
+                else HorizontalDivider(thickness = 1.dp, color = Stroke)
                 if (tab != AppTab.Chat && room.phase != "standby") {
                     StickyCallStrip(room, locked, event) { tab = AppTab.Chat }
                 }
-                // Main content
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                // Inner warm parchment canvas
+                Box(Modifier.weight(1f).fillMaxWidth().background(CanvasBg)) {
                     pages.SaveableStateProvider(tab.name) {
                         when (tab) {
                             AppTab.Chat -> {
@@ -425,6 +479,7 @@ fun IncidentScreen(
                 val maxBottomHeight = this@BoxWithConstraints.maxHeight * if (short || keyboard) 0.58f else 0.48f
                 Column(
                     Modifier.fillMaxWidth()
+                        .background(Frame)
                         .heightIn(max = maxBottomHeight)
                         .verticalScroll(rememberScrollState(), reverseScrolling = true),
                 ) {
@@ -436,12 +491,12 @@ fun IncidentScreen(
 
                     if (openPermissions != null && !offline) {
                         TextButton(onClick = openPermissions, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                            Text("Open microphone settings", color = Cyan)
+                            Text("Open microphone settings", color = Title)
                         }
                     }
                     if (openNotificationSettings != null && !offline) {
                         TextButton(onClick = openNotificationSettings, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                            Text("Open notification settings", color = Cyan)
+                            Text("Open notification settings", color = Title)
                         }
                     }
                     if (pending != null) key(pending.id) {
@@ -458,13 +513,22 @@ fun IncidentScreen(
 
                     if (audioLine != null) key(audioLine) { PlaybackBar(preparing, position, stopSpeaking) }
                     if (transcribing) {
-                        Caption("Transcribing voice message…", Cyan, modifier = Modifier.padding(horizontal = 18.dp))
+                        Caption("Transcribing voice message…", Title, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
                     }
                     val briefing = tab == AppTab.Chat && room.monitor && room.phase == "standby" && pending == null
                     val showVoice = tab == AppTab.Chat && !keyboard && (pending == null || !short) &&
                         (room.supportsVoice || briefing)
                     if (!recording && (handsFree || showVoice)) {
-                        VoiceControls(handsFree, voiceStatus, muted, locked, room.supportsVoice, briefing, onBriefing) {
+                        VoiceControls(
+                            enabled = handsFree,
+                            status = voiceStatus,
+                            muted = muted,
+                            locked = locked,
+                            voice = room.supportsVoice,
+                            briefing = briefing,
+                            defaultLang = room.briefing?.lang,
+                            onBriefing = onBriefing,
+                        ) {
                             focus.clearFocus()
                             toggleHandsFree()
                         }
@@ -506,24 +570,33 @@ private fun NavigationTabs(current: AppTab, critical: Boolean, activity: Boolean
         AppTab.entries.forEach { tab ->
             val active = current == tab
             val dot = when (tab) {
-                AppTab.Monitors -> Rose.takeIf { critical }
-                AppTab.Activity -> Amber.takeIf { activity }
+                AppTab.Monitors -> BlockTint.takeIf { critical }
+                AppTab.Activity -> ConfirmTint.takeIf { activity }
                 else -> null
             }
-            Box(Modifier.weight(1f).semantics { selected = active }
-                .clickable(role = Role.Tab) { onSelect(tab) }.heightIn(min = 48.dp)
-                .padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (active && LocalDensity.current.fontScale < 1.25f) Symbol(tab.icon, Cyan, 18.dp)
-                    Text(tab.label, color = if (active) Ink else Faint, fontSize = 14.sp,
+            Box(
+                Modifier.weight(1f).semantics { selected = active }
+                    .clickable(role = Role.Tab) { onSelect(tab) }.heightIn(min = 48.dp)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (active && LocalDensity.current.fontScale < 1.25f) Symbol(tab.icon, Title, 18.dp)
+                    Text(
+                        tab.label, color = if (active) Title else Muted, fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, false),
+                    )
                     if (dot != null) Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
                 }
-                if (active) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth(.78f)
-                    .height(3.dp).clip(Pill).background(Brand))
+                if (active) Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(.72f)
+                        .height(2.5.dp).clip(Pill).background(Title),
+                )
             }
         }
     }
@@ -546,18 +619,22 @@ private fun ChatTab(
         if (alerts && fullScreenSettings != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(FieldShape).background(Amber.copy(.1f))
-                    .border(1.dp, Amber.copy(.35f), FieldShape)
+                    .clip(FieldShape).background(ConfirmTint.copy(alpha = 0.12f))
+                    .border(1.dp, ConfirmTint.copy(alpha = 0.30f), FieldShape)
                     .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     "Full-screen calls are off. Android will still show a notification.",
-                    color = Amber, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f),
+                    color = Confirm, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = fullScreenSettings, enabled = !locked) {
-                    Text("Settings", color = if (locked) Faint else Amber, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Settings",
+                        color = if (locked) Muted.copy(alpha = 0.6f) else Confirm,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -597,10 +674,10 @@ private fun ChatTab(
                         else -> "Waiting for checks"
                     }
                     val detail = if (!room.monitor) "Try a call without touching live services."
-                        else listOfNotNull(
-                            if (room.hosts.isEmpty()) null else if (room.hosts.size == 1) "1 host" else "$online of ${room.hosts.size} online",
-                            if (checks.size == 1) "1 active check" else "${checks.size} active checks",
-                        ).joinToString(" · ")
+                    else listOfNotNull(
+                        if (room.hosts.isEmpty()) null else if (room.hosts.size == 1) "1 host" else "$online of ${room.hosts.size} online",
+                        if (checks.size == 1) "1 active check" else "${checks.size} active checks",
+                    ).joinToString(" · ")
                     Skyline(title, detail, if (room.monitor) onMonitors else null)
                 }
                 if (empty && standby && room.monitor && !offline) {
@@ -612,22 +689,28 @@ private fun ChatTab(
                 if (empty && standby && room.pending == null) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Caption(if (room.monitor) "Start a conversation" else "Simulate an incident", Lavender)
+                            Caption(if (room.monitor) "Start a conversation" else "Simulate an incident", Title)
                             if (room.monitor) {
                                 listOf(
                                     Glyph.Pulse to "What's using CPU right now?",
                                     Glyph.Server to "List monitors",
                                     Glyph.Plus to "Watch disk 90%",
                                 ).forEach { (icon, prompt) ->
-                                    Suggestion(icon, prompt, Cyan, !locked && draftLength + prompt.length < 400) { onSuggestion(prompt) }
+                                    Suggestion(icon, prompt, Accent, !locked && draftLength + prompt.length < 400) {
+                                        onSuggestion(prompt)
+                                    }
                                 }
                             } else {
                                 Scenarios.forEach { (key, label, code) ->
-                                    Suggestion(Glyph.Pulse, "$label · $code", when (key) {
-                                        "nginx_502" -> Rose
-                                        "cpu_99" -> Cyan
-                                        else -> Amber
-                                    }, !locked) { onSuggestion(key) }
+                                    Suggestion(
+                                        Glyph.Pulse, "$label · $code",
+                                        when (key) {
+                                            "nginx_502" -> BlockTint
+                                            "cpu_99" -> Accent
+                                            else -> ConfirmTint
+                                        },
+                                        !locked,
+                                    ) { onSuggestion(key) }
                                 }
                             }
                         }
@@ -635,10 +718,13 @@ private fun ChatTab(
                 }
             }
             if (!atLatest && !empty) {
-                FilledTonalButton(onClick = { scope.launch { list.animateScrollToItem(0) } },
+                FilledTonalButton(
+                    onClick = { scope.launch { list.animateScrollToItem(0) } },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Chip, contentColor = Ink)) {
-                    Symbol(Glyph.Down, Cyan, 18.dp)
+                    border = BorderStroke(1.dp, Edge),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Control, contentColor = Ink),
+                ) {
+                    Symbol(Glyph.Down, Title, 18.dp)
                     Spacer(Modifier.width(6.dp))
                     Text(if (seen == last) "Latest" else "New messages")
                 }
@@ -652,7 +738,7 @@ private fun ChatTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 quickReplies.forEach { reply ->
-                    Choice(reply, false, !locked, Cyan) { event("say", reply) }
+                    Choice(reply, false, !locked, Title) { event("say", reply) }
                 }
             }
         }
@@ -661,11 +747,19 @@ private fun ChatTab(
 
 @Composable
 private fun Suggestion(icon: Glyph, text: String, tone: Color, enabled: Boolean, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(FieldShape).background(Panel)
-        .clickable(enabled = enabled, role = Role.Button, onClick = click).padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(
+        Modifier.fillMaxWidth().clip(FieldShape).background(Panel)
+            .border(1.dp, Stroke, FieldShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = click).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Symbol(icon, if (enabled) tone else Faint)
-        Text(text, Modifier.weight(1f), color = if (enabled) Ink else Faint, fontSize = 15.sp, lineHeight = 21.sp)
+        Text(
+            text, Modifier.weight(1f),
+            color = if (enabled) Ink else Muted.copy(alpha = 0.6f),
+            fontSize = 15.sp, lineHeight = 21.sp,
+        )
         Symbol(Glyph.Next, Faint, 16.dp)
     }
 }
@@ -686,35 +780,62 @@ private fun IncomingCallView(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CallOrb(incoming = true, diameter = size)
-                Badge("Incoming alert", Rose, pulse = true)
+                Badge("Incoming alert", Block, pulse = true, fill = BlockTint)
                 if (redacted) {
-                    Text("Nightshift", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center, letterSpacing = (-.7).sp)
-                    Text("Incident alert · Unlock to view", color = Faint, fontSize = 14.sp, lineHeight = 21.sp,
-                        textAlign = TextAlign.Center)
+                    Text(
+                        "Nightshift", color = Title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, letterSpacing = (-.6).sp,
+                    )
+                    Text(
+                        "Incident alert · Unlock to view", color = Muted, fontSize = 14.sp,
+                        lineHeight = 21.sp, textAlign = TextAlign.Center,
+                    )
                 } else {
-                    Text(room.alertTitle, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center, letterSpacing = (-.7).sp)
-                    room.incidentHostId?.takeIf { it != room.alertTitle }?.let { Caption(it, Lavender, mono = true) }
+                    Text(
+                        room.alertTitle, color = Title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, letterSpacing = (-.6).sp,
+                    )
+                    room.incidentHostId?.takeIf { it != room.alertTitle }?.let { Caption(it, Muted, mono = true) }
                     room.failingService?.detail?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = Faint, fontSize = 14.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
-                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            it, color = Muted, fontSize = 14.sp, lineHeight = 21.sp,
+                            textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    room.reminder?.let { Badge(it.message.ifBlank { "Missed call reminder" }, Amber, maxLines = 2) }
+                    room.reminder?.let {
+                        Badge(it.message.ifBlank { "Missed call reminder" }, Confirm, maxLines = 2, fill = ConfirmTint)
+                    }
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { event("hangup", "") }, enabled = !locked,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp), contentPadding = PaddingValues(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Rose.copy(.18f), contentColor = Rose)) {
+            Button(
+                onClick = { event("hangup", "") }, enabled = !locked,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                contentPadding = PaddingValues(6.dp),
+                border = BorderStroke(1.dp, BlockTint.copy(alpha = 0.28f)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BlockTint.copy(alpha = 0.12f),
+                    contentColor = Block,
+                    disabledContainerColor = Raised,
+                    disabledContentColor = Muted.copy(alpha = 0.6f),
+                ),
+            ) {
                 Symbol(Glyph.Hangup, LocalContentColor.current, 20.dp)
                 Spacer(Modifier.width(7.dp))
                 Text("Decline", fontWeight = FontWeight.SemiBold)
             }
-            Button(onClick = { event("answer", "") }, enabled = !locked,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp), contentPadding = PaddingValues(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Night)) {
+            Button(
+                onClick = { event("answer", "") }, enabled = !locked,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                contentPadding = PaddingValues(6.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Safe,
+                    contentColor = Panel,
+                    disabledContainerColor = Raised,
+                    disabledContentColor = Muted.copy(alpha = 0.6f),
+                ),
+            ) {
                 Symbol(Glyph.Phone, LocalContentColor.current, 19.dp)
                 Spacer(Modifier.width(7.dp))
                 Text("Answer", fontWeight = FontWeight.SemiBold)
@@ -731,49 +852,52 @@ private fun StickyCallStrip(
     onViewCall: () -> Unit,
 ) {
     val ringing = room.phase == "ringing"
-    val (label, tone) = when (room.phase) {
-        "ringing" -> "Incoming · ${room.alertTitle}" to Rose
-        "active" -> "On call · ${room.alertTitle}" to Mint
-        "investigating" -> "Diagnosing · ${room.alertTitle}" to Amber
-        "verifying" -> "Verifying · ${room.monitorSuccesses.coerceIn(0, 3)}/3" to Mint
-        "paused" -> "Call paused · ${room.alertTitle}" to Amber
-        "recovered" -> "Recovered · ${room.resolvedTitle ?: room.alertTitle}" to Mint
+    val (label, textTone, tint) = when (room.phase) {
+        "ringing" -> Triple("Incoming · ${room.alertTitle}", Block, BlockTint)
+        "active" -> Triple("On call · ${room.alertTitle}", Safe, SafeTint)
+        "investigating" -> Triple("Diagnosing · ${room.alertTitle}", Confirm, ConfirmTint)
+        "verifying" -> Triple("Verifying · ${room.monitorSuccesses.coerceIn(0, 3)}/3", Safe, SafeTint)
+        "paused" -> Triple("Call paused · ${room.alertTitle}", Confirm, ConfirmTint)
+        "recovered" -> Triple("Recovered · ${room.resolvedTitle ?: room.alertTitle}", Safe, SafeTint)
         else -> return
     }
     Row(
-        Modifier.fillMaxWidth().background(tone.copy(.1f))
-            .border(1.dp, tone.copy(.28f))
+        Modifier.fillMaxWidth().background(tint.copy(alpha = 0.10f))
+            .border(1.dp, tint.copy(alpha = 0.24f))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Dot(tone, pulse = ringing || room.phase == "active")
+        Dot(tint, pulse = ringing || room.phase == "active")
         Text(
-            label, color = tone, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            label, color = textTone, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
         if (ringing) {
             TextButton(
                 onClick = { event("hangup", "") }, enabled = !locked,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.background(Rose.copy(.16f), Pill),
+                modifier = Modifier.background(BlockTint.copy(alpha = 0.14f), Pill),
             ) {
-                Text("Decline", color = if (locked) Faint else Rose, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Decline", color = if (locked) Muted.copy(alpha = 0.6f) else Block, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
             TextButton(
                 onClick = { event("answer", "") }, enabled = !locked,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.background(if (locked) Chip else Mint, Pill),
+                modifier = Modifier.background(if (locked) Raised else Safe, Pill),
             ) {
-                Text("Answer", color = if (locked) Faint else Night, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Answer", color = if (locked) Muted.copy(alpha = 0.6f) else Panel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         } else {
             TextButton(
                 onClick = onViewCall,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.background(tone.copy(.16f), Pill),
+                modifier = Modifier.background(tint.copy(alpha = 0.14f), Pill),
             ) {
-                Text(if (room.phase == "active") "View call" else "View", color = tone, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (room.phase == "active") "View call" else "View",
+                    color = textTone, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -781,39 +905,43 @@ private fun StickyCallStrip(
 
 @Composable
 private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> Unit) {
-    val (label, tone) = when (room.phase) {
-        "active" -> "On call · ${room.alertTitle}" to Mint
-        "investigating" -> "Diagnosing failure…" to Amber
-        "verifying" -> "Verifying recovery · ${room.monitorSuccesses.coerceIn(0, 3)}/3" to Mint
-        "paused" -> "Call ended · incident still open" to Amber
-        "recovered" -> (room.resolvedTitle?.let { "Recovered · $it" } ?: "Service restored") to Mint
+    val (label, textTone, tint) = when (room.phase) {
+        "active" -> Triple("On call · ${room.alertTitle}", Safe, SafeTint)
+        "investigating" -> Triple("Diagnosing failure…", Confirm, ConfirmTint)
+        "verifying" -> Triple("Verifying recovery · ${room.monitorSuccesses.coerceIn(0, 3)}/3", Safe, SafeTint)
+        "paused" -> Triple("Call ended · incident still open", Confirm, ConfirmTint)
+        "recovered" -> Triple(room.resolvedTitle?.let { "Recovered · $it" } ?: "Service restored", Safe, SafeTint)
         else -> return
     }
     Row(
         Modifier
             .fillMaxWidth()
-            .background(tone.copy(alpha = 0.08f))
+            .background(tint.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (room.phase == "active") CallOrb(diameter = 38.dp) else Dot(tone)
+        if (room.phase == "active") CallOrb(diameter = 38.dp) else Dot(tint)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = tone, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                label, color = textTone, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
             if (!room.triage.isNullOrBlank() && room.phase in setOf("active", "investigating", "verifying", "paused")) {
-                Text(room.triage, color = Faint, fontSize = 12.sp, lineHeight = 16.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    room.triage, color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         if (room.phase == "active") {
             TextButton(onClick = { event("hangup", "") }, enabled = !locked) {
-                Text("End call", color = if (locked) Faint else Rose)
+                Text("End call", color = if (locked) Muted.copy(alpha = 0.6f) else Block)
             }
         } else if (room.phase == "paused") {
             Text(
                 "Call back",
-                color = Periwinkle,
+                color = if (locked) Muted.copy(alpha = 0.6f) else Title,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -824,7 +952,7 @@ private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> 
         } else if (room.phase == "recovered") {
             Text(
                 "Done",
-                color = Mint,
+                color = if (locked) Muted.copy(alpha = 0.6f) else Safe,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -839,11 +967,16 @@ private fun PhaseBanner(room: Room, locked: Boolean, event: (String, String) -> 
 @Composable
 private fun ChatMessageRow(line: Line, canReplay: Boolean, playing: Boolean, onReplay: () -> Unit) {
     if (line.speaker == "You") {
+        val bubbleShape = RoundedCornerShape(19.dp, 19.dp, 5.dp, 19.dp)
         Box(Modifier.fillMaxWidth().padding(start = 38.dp), contentAlignment = Alignment.CenterEnd) {
             SelectionContainer {
-                Text(line.text, color = Color.White, fontSize = 16.sp, lineHeight = 23.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(19.dp, 19.dp, 5.dp, 19.dp))
-                        .background(Action).padding(horizontal = 16.dp, vertical = 12.dp))
+                Text(
+                    line.text, color = Ink, fontSize = 16.sp, lineHeight = 23.sp,
+                    modifier = Modifier.clip(bubbleShape)
+                        .background(Active)
+                        .border(1.dp, Stroke, bubbleShape)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
         return
@@ -854,7 +987,7 @@ private fun ChatMessageRow(line: Line, canReplay: Boolean, playing: Boolean, onR
     Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             BrandMark(25.dp)
-            Text(line.speaker, color = Lavender, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(line.speaker, color = Title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(9.dp))
         SelectionContainer {
@@ -862,19 +995,24 @@ private fun ChatMessageRow(line: Line, canReplay: Boolean, playing: Boolean, onR
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (line.speaker == "Nightshift" && (canReplay || playing)) {
-                val tone = if (playing) Rose else Cyan
-                TextButton(onClick = onReplay, contentPadding = PaddingValues(horizontal = 8.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = tone)) {
+                val tone = if (playing) Block else Title
+                TextButton(
+                    onClick = onReplay, contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = tone),
+                ) {
                     Symbol(if (playing) Glyph.Stop else Glyph.Audio, tone, 17.dp)
                     Spacer(Modifier.width(6.dp))
                     Text(if (playing) "Stop" else "Listen", fontSize = 14.sp)
                 }
             }
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(line.text))
-                copied = true
-            }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                val tone = if (copied) Mint else Faint
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(line.text))
+                    copied = true
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                val tone = if (copied) Safe else Muted
                 Symbol(if (copied) Glyph.Check else Glyph.Copy, tone, 16.dp)
                 Spacer(Modifier.width(6.dp))
                 Text(if (copied) "Copied" else "Copy", color = tone, fontSize = 14.sp)
@@ -896,13 +1034,14 @@ private fun ApprovalBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Night)
-            .background(Amber.copy(.1f)).border(1.dp, Amber.copy(.35f))
+            .background(Panel)
+            .background(ConfirmTint.copy(alpha = 0.10f))
+            .border(1.dp, ConfirmTint.copy(alpha = 0.34f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (changed) {
-            Caption("Approval changed — review the new request before replying.", Amber)
+            Caption("Approval changed — review the new request before replying.", Confirm)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -915,7 +1054,7 @@ private fun ApprovalBar(
             )
             Text(
                 if (remaining == 0) "Expired" else "${remaining}s",
-                color = if (remaining <= 10) Rose else Amber,
+                color = if (remaining <= 10) Block else Confirm,
                 fontSize = 12.sp,
                 fontFamily = Mono,
             )
@@ -924,18 +1063,30 @@ private fun ApprovalBar(
             OutlinedButton(
                 onClick = deny,
                 enabled = enabled,
-                border = Hairline,
+                border = BorderStroke(1.dp, Edge),
                 shape = Pill,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Control,
+                    contentColor = Ink,
+                    disabledContainerColor = Raised,
+                    disabledContentColor = Muted.copy(alpha = 0.6f),
+                ),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
-                Text("Cancel", color = Ink, fontSize = 14.sp)
+                Text("Cancel", fontSize = 14.sp)
             }
             Button(
                 onClick = approve,
                 enabled = enabled,
                 shape = Pill,
+                border = BorderStroke(1.dp, if (enabled) Confirm.copy(alpha = 0.28f) else Stroke),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Night),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ConfirmFill,
+                    contentColor = Ink,
+                    disabledContainerColor = Raised,
+                    disabledContentColor = Muted.copy(alpha = 0.6f),
+                ),
             ) {
                 Text("Approve", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
@@ -945,24 +1096,33 @@ private fun ApprovalBar(
 
 @Composable
 private fun RecordingBar(elapsed: Int, ready: Boolean, hold: () -> Unit, sendClip: () -> Unit, discard: () -> Unit) {
-    val tone = if (ready) Mint else Rose
-    Column(Modifier.padding(12.dp).fillMaxWidth().clip(GroupShape).background(Panel)
-        .border(1.dp, tone.copy(.4f), GroupShape).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val (textTone, tint) = if (ready) Safe to SafeTint else Block to BlockTint
+    Column(
+        Modifier.padding(12.dp).fillMaxWidth().clip(GroupShape).background(Panel)
+            .border(1.dp, tint.copy(alpha = 0.36f), GroupShape).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Dot(tone, pulse = !ready)
-            Text(if (ready) "Clip ready" else "Recording", Modifier.weight(1f), color = tone,
-                fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Dot(tint, pulse = !ready)
+            Text(
+                if (ready) "Clip ready" else "Recording", Modifier.weight(1f), color = textTone,
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            )
             Caption("${elapsed}s / ${CLIP_SECONDS}s", Ink, mono = true)
         }
-        LinearProgressIndicator(progress = { elapsed.toFloat() / CLIP_SECONDS }, modifier = Modifier.fillMaxWidth(),
-            color = tone, trackColor = Chip)
+        LinearProgressIndicator(
+            progress = { elapsed.toFloat() / CLIP_SECONDS },
+            modifier = Modifier.fillMaxWidth(),
+            color = tint, trackColor = Raised,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = discard, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text("Discard", color = Ink)
+                Text("Discard", color = Muted)
             }
-            if (!ready) TextButton(onClick = hold, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(4.dp)) { Text("Stop", color = Rose) }
+            if (!ready) TextButton(
+                onClick = hold, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(4.dp),
+            ) { Text("Stop", color = Block) }
             Primary("Send", true, Modifier.weight(1.15f), onClick = sendClip)
         }
     }
@@ -980,26 +1140,31 @@ private fun PlaybackBar(preparing: Boolean, position: () -> Pair<Int, Int>?, sto
     fun time(ms: Int) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
     Row(
         Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(FieldShape).background(Raised).border(1.dp, Periwinkle.copy(.4f), FieldShape)
+            .clip(FieldShape).background(Raised).border(1.dp, Edge, FieldShape)
             .padding(start = 14.dp, end = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (preparing) CircularProgressIndicator(Modifier.size(20.dp), color = Cyan, strokeWidth = 2.dp)
+        if (preparing) CircularProgressIndicator(Modifier.size(20.dp), color = Title, strokeWidth = 2.dp)
         else SpeakingWave()
         Column(Modifier.weight(1f)) {
-            Text(if (preparing) "Loading audio…" else "Speaking", color = Ink,
+            Text(
+                if (preparing) "Loading audio…" else "Speaking", color = Ink,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            )
             timing?.takeIf { it.second > 0 }?.let { (elapsed, total) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Caption("${time(elapsed)} / ${time(total)}", mono = true)
-                    LinearProgressIndicator(progress = { elapsed.toFloat() / total }, modifier = Modifier.weight(1f),
-                        color = Cyan, trackColor = Chip)
+                    LinearProgressIndicator(
+                        progress = { elapsed.toFloat() / total },
+                        modifier = Modifier.weight(1f),
+                        color = Title, trackColor = Active,
+                    )
                 }
             }
         }
-        TextButton(onClick = stop, colors = ButtonDefaults.textButtonColors(contentColor = Rose)) {
-            Symbol(Glyph.Stop, Rose, 18.dp)
+        TextButton(onClick = stop, colors = ButtonDefaults.textButtonColors(contentColor = Block)) {
+            Symbol(Glyph.Stop, Block, 18.dp)
             Spacer(Modifier.width(6.dp))
             Text("Stop", fontWeight = FontWeight.Bold)
         }
@@ -1008,47 +1173,99 @@ private fun PlaybackBar(preparing: Boolean, position: () -> Pair<Int, Int>?, sto
 
 @Composable
 private fun VoiceControls(
-    enabled: Boolean, status: String, muted: Boolean, locked: Boolean, voice: Boolean,
-    briefing: Boolean, onBriefing: (String) -> Unit, toggle: () -> Unit,
+    enabled: Boolean,
+    status: String,
+    muted: Boolean,
+    locked: Boolean,
+    voice: Boolean,
+    briefing: Boolean,
+    defaultLang: String?,
+    onBriefing: (String) -> Unit,
+    toggle: () -> Unit,
 ) {
-    Row(Modifier.padding(horizontal = 14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (briefing && !enabled) {
-            var choosing by remember { mutableStateOf(false) }
-            Box {
-                TextButton(enabled = !locked, onClick = { choosing = true }, contentPadding = PaddingValues(6.dp)) {
+    val initialLang = defaultLang?.takeIf { code -> BRIEFING_LANGUAGES.any { it.second == code } } ?: "en-IN"
+    var selectedLang by rememberSaveable(defaultLang) { mutableStateOf(initialLang) }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (briefing && !enabled) {
+                Row(
+                    Modifier.heightIn(min = 40.dp).clip(Pill)
+                        .background(if (locked) Raised else Control)
+                        .border(1.dp, Stroke, Pill)
+                        .clickable(enabled = !locked, role = Role.Button) { onBriefing(selectedLang) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (LocalDensity.current.fontScale <= 1.15f) {
-                        Symbol(Glyph.Sun, if (locked) Faint else Amber, 19.dp)
-                        Spacer(Modifier.width(6.dp))
+                        Symbol(Glyph.Sun, if (locked) Faint else ConfirmTint, 17.dp)
                     }
-                    Text("Briefing", color = if (locked) Faint else Ink)
-                    Symbol(Glyph.Down, Faint, 16.dp)
+                    Text(
+                        "Briefing",
+                        color = if (locked) Muted.copy(alpha = 0.6f) else Ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
-                DropdownMenu(expanded = choosing && !locked, onDismissRequest = { choosing = false }, containerColor = Raised) {
-                    listOf("English" to "en-IN", "Hinglish" to "hinglish").forEach { (label, code) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { choosing = false; onBriefing(code) })
+            }
+            if (voice) {
+                val tone = if (enabled) Safe else Title
+                Row(
+                    Modifier.weight(1f).clip(Pill)
+                        .toggleable(enabled, enabled = enabled || !locked, role = Role.Switch, onValueChange = { toggle() })
+                        .heightIn(min = 44.dp).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    if (enabled) {
+                        Dot(SafeTint, pulse = true)
+                        Text(
+                            if (muted) "$status · Muted" else status,
+                            color = tone, modifier = Modifier.weight(1f), fontSize = 13.sp,
+                        )
                     }
+                    Text(
+                        "Hands-free", color = tone, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.End,
+                        maxLines = 1, softWrap = false,
+                    )
+                    Switch(
+                        checked = enabled, onCheckedChange = null, enabled = enabled || !locked,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = SafeTint,
+                            checkedThumbColor = Panel,
+                            uncheckedTrackColor = Control,
+                            uncheckedThumbColor = Muted,
+                            uncheckedBorderColor = Edge,
+                        ),
+                    )
                 }
             }
         }
-        if (voice) {
-            val tone = if (enabled) Mint else Lavender
+        if (briefing && !enabled) {
             Row(
-                Modifier.weight(1f).clip(Pill)
-                    .toggleable(enabled, enabled = enabled || !locked, role = Role.Switch, onValueChange = { toggle() })
-                    .heightIn(min = 48.dp).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (enabled) {
-                    Dot(tone, pulse = true)
-                    Text(if (muted) "$status · Muted" else status,
-                        color = tone, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                BRIEFING_LANGUAGES.forEach { (label, code) ->
+                    Choice(
+                        label = label,
+                        selected = selectedLang == code,
+                        enabled = !locked,
+                        tone = Title,
+                        minHeight = 38.dp,
+                    ) { selectedLang = code }
                 }
-                Text("Hands-free", color = tone, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.End)
-                Switch(checked = enabled, onCheckedChange = null, enabled = enabled || !locked,
-                    colors = SwitchDefaults.colors(checkedTrackColor = Mint, checkedThumbColor = Night,
-                        uncheckedTrackColor = Raised, uncheckedThumbColor = Faint, uncheckedBorderColor = Faint.copy(.55f)))
             }
         }
     }
@@ -1061,42 +1278,61 @@ private fun UnifiedComposer(
 ) {
     var focused by remember { mutableStateOf(false) }
     val canSend = !locked && draft.isNotBlank()
+    val micEnabled = room.supportsVoice && !locked
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (draft.length >= 360) Caption("${draft.length} / 400 characters", Amber, mono = true)
-        if (!room.live) Caption("Voice is off on this controller. You can still type.", Amber,
-            modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
+        if (draft.length >= 360) Caption("${draft.length} / 400 characters", Confirm, mono = true)
+        if (!room.live) Caption(
+            "Voice is off on this controller. You can still type.", Confirm,
+            modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+        )
         Row(
             Modifier.fillMaxWidth().clip(GroupShape).background(Panel)
-                .border(1.dp, if (focused) Cyan else if (locked) Stroke else Periwinkle.copy(.48f), GroupShape)
+                .border(1.dp, if (focused) Focus else if (locked) Stroke else Edge, GroupShape)
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = mic, enabled = room.supportsVoice && !locked,
-                modifier = Modifier.size(48.dp).background(if (room.supportsVoice && !locked) Cyan else Chip, CircleShape)) {
-                Symbol(Glyph.Mic, if (room.supportsVoice && !locked) Night else Faint, 24.dp,
-                    if (room.supportsVoice) "Record voice message" else "Voice unavailable")
+            IconButton(
+                onClick = mic, enabled = micEnabled,
+                modifier = Modifier.size(48.dp)
+                    .background(if (micEnabled) PrimaryFill else Raised, CircleShape)
+                    .border(1.dp, if (micEnabled) PrimaryEdge else Stroke, CircleShape),
+            ) {
+                Symbol(
+                    Glyph.Mic,
+                    if (micEnabled) Ink else Faint,
+                    22.dp,
+                    if (room.supportsVoice) "Record voice message" else "Voice unavailable",
+                )
             }
             BasicTextField(
                 value = draft, onValueChange = onDraft, enabled = !locked,
                 maxLines = 3, textStyle = TextStyle(color = Ink, fontSize = 15.sp, lineHeight = 21.sp),
-                cursorBrush = SolidColor(Cyan),
+                cursorBrush = SolidColor(Focus),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Message Nightshift" },
+                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = "Message Nightshift" },
                 decorationBox = { input ->
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text(when {
-                            room.pending != null -> "Your decision…"
-                            room.phase == "active" -> "Ask or reply…"
-                            else -> "Ask Nightshift…"
-                        }, color = Faint, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (draft.isEmpty()) Text(
+                            when {
+                                room.pending != null -> "Your decision…"
+                                room.phase == "active" -> "Ask or reply…"
+                                else -> "Ask Nightshift…"
+                            },
+                            color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                         input()
                     }
                 },
             )
-            IconButton(onClick = onSend, enabled = canSend,
-                modifier = Modifier.size(48.dp).background(if (canSend) Action else SolidColor(Chip), CircleShape)) {
-                Symbol(Glyph.Send, if (canSend) Color.White else Faint, 23.dp, "Send message")
+            IconButton(
+                onClick = onSend, enabled = canSend,
+                modifier = Modifier.size(48.dp)
+                    .background(if (canSend) PrimaryFill else Raised, CircleShape)
+                    .border(1.dp, if (canSend) PrimaryEdge else Stroke, CircleShape),
+            ) {
+                Symbol(Glyph.Send, if (canSend) Ink else Faint, 21.dp, "Send message")
             }
         }
     }
@@ -1119,25 +1355,29 @@ internal fun NightField(
         modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
         singleLine = true,
-        placeholder = { Text(placeholder, color = Faint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text(placeholder, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingIcon = if (!password) null else ({
             IconButton(enabled = enabled, onClick = { revealed = !revealed }) {
-                Symbol(if (revealed) Glyph.Hide else Glyph.Eye, Faint, 21.dp,
-                    if (revealed) "Hide password" else "Show password")
+                Symbol(
+                    if (revealed) Glyph.Hide else Glyph.Eye, Muted, 21.dp,
+                    if (revealed) "Hide password" else "Show password",
+                )
             }
         }),
         visualTransformation = if (password && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = keyboard,
         keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Periwinkle,
-            unfocusedBorderColor = Stroke,
+            focusedBorderColor = Focus,
+            unfocusedBorderColor = Edge,
+            disabledBorderColor = Stroke,
             focusedTextColor = Ink,
             unfocusedTextColor = Ink,
-            cursorColor = Periwinkle,
-            focusedContainerColor = Night,
-            unfocusedContainerColor = Night,
-            disabledContainerColor = Night,
+            disabledTextColor = Muted,
+            cursorColor = Focus,
+            focusedContainerColor = CanvasBg,
+            unfocusedContainerColor = CanvasBg,
+            disabledContainerColor = Raised,
         ),
         shape = FieldShape,
     )
@@ -1149,7 +1389,8 @@ internal fun ErrorBanner(text: String, onDismiss: (() -> Unit)? = null) {
         Modifier
             .fillMaxWidth()
             .clip(FieldShape)
-            .background(Rose.copy(.14f))
+            .background(BlockTint.copy(alpha = 0.11f))
+            .border(1.dp, BlockTint.copy(alpha = 0.28f), FieldShape)
             .padding(
                 start = 14.dp,
                 end = if (onDismiss != null) 4.dp else 14.dp,
@@ -1160,13 +1401,13 @@ internal fun ErrorBanner(text: String, onDismiss: (() -> Unit)? = null) {
     ) {
         Text(
             text,
-            color = Rose,
+            color = Block,
             fontSize = 13.sp,
             modifier = Modifier.weight(1f).padding(vertical = if (onDismiss != null) 8.dp else 0.dp),
         )
         if (onDismiss != null) {
             IconButton(onClick = onDismiss) {
-                Symbol(Glyph.Close, Rose, 18.dp, "Dismiss error")
+                Symbol(Glyph.Close, Block, 18.dp, "Dismiss error")
             }
         }
     }

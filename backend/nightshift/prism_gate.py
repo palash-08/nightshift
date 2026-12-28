@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -30,8 +31,24 @@ APPROVE = {
     "हाँ कर दे",
     "हाँ restart कर दे",
     "हां restart कर दे",
+    "मी मंजुरी देतो",
+    "मी मंजुरी देते",
+    "ஒப்புதல் அளிக்கிறேன்",
+    "நான் ஒப்புதல் அளிக்கிறேன்",
 }
-DENY = {"deny", "no", "cancel", "stop", "nahi", "नहीं", "नही"}
+DENY = {
+    "deny",
+    "no",
+    "cancel",
+    "stop",
+    "nahi",
+    "नहीं",
+    "नही",
+    "रद्द करा",
+    "मंजुरी देऊ नका",
+    "ரத்து செய்",
+    "ரத்து செய்யுங்கள்",
+}
 INSPECT = {
     "check status",
     "check logs",
@@ -53,6 +70,10 @@ INSPECT = {
     "check kar",
     "चेक कर",
     "logs दिखाओ",
+    "स्थिती तपासा",
+    "लॉग दाखवा",
+    "நிலையைச் சரிபார்க்கவும்",
+    "பதிவுகளைக் காட்டு",
 }
 
 
@@ -62,6 +83,13 @@ class Decision:
     action: str | None
     source: str = "Local rules"
     probabilities: dict | None = None
+    latency_ms: int | None = None
+
+    @property
+    def audit_source(self):
+        if self.latency_ms is None:
+            return self.source
+        return f"{self.source} · {self.latency_ms} ms"
 
 
 def normalize(text):
@@ -120,49 +148,46 @@ def propose(scenario, text):
     return Decision("block", None)
 
 
-async def classify(scenario, text, provider):
+async def classify(scenario, text, provider, *, timeout=7):
     decision = propose(scenario, text)
     if not provider:
         return decision
-    try:
-        probs, destructive, reversible = await provider.score(
-            scenario, redact_secrets(text), decision.action
-        )
-    except (
-        asyncio.TimeoutError,
-        httpx.HTTPError,
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        RuntimeError,
-        OSError,
-    ):
-        logger.warning('{"event":"provider_failure","operation":"prism"}')
-        return Decision("block", None, "Prism unavailable")
-    if (
-        decision.tier == "block"
-        or destructive >= 0.5
-        or reversible < 0.5
-        or probs["block"] >= 0.35
-        or (decision.tier == "safe" and probs["safe"] < 0.8)
-    ):
-        return Decision("block", None, "Prism", probs)
-    return Decision(decision.tier, decision.action, "Prism", probs)
+    return await _vet(decision, provider, scenario, text, timeout=timeout)
 
 
 async def classify_monitor_action(intent, text, provider, scope):
-    tier = "confirm" if intent in ("remove_monitor", "pause_monitor") else "safe"
     if not provider:
         return Decision("block", None, "Prism unavailable")
+    tier = "confirm" if intent in ("remove_monitor", "pause_monitor") else "safe"
+    return await _vet(
+        Decision(tier, intent),
+        provider,
+        "monitor_config",
+        text,
+        timeout=8,
+        scope=redact_secrets(scope),
+        monitor=True,
+    )
+
+
+async def _vet(decision, provider, scenario, text, *, timeout, **options):
+    utterance = redact_secrets(text)
+    started = time.perf_counter()
     try:
-        probs, destructive, reversible = await provider.score(
-            "monitor_config",
-            redact_secrets(text),
-            intent,
-            scope=redact_secrets(scope),
-            monitor=True,
+        probs, destructive, reversible = await asyncio.wait_for(
+            provider.score(scenario, utterance, decision.action, **options), timeout
+        )
+        elapsed = round((time.perf_counter() - started) * 1000)
+        blocked = (
+            decision.tier == "block"
+            or destructive >= 0.5
+            or reversible < 0.5
+            or probs["block"] >= 0.35
+            or (
+                not options.get("monitor")
+                and decision.tier == "safe"
+                and probs["safe"] < 0.8
+            )
         )
     except (
         asyncio.TimeoutError,
@@ -174,9 +199,11 @@ async def classify_monitor_action(intent, text, provider, scope):
         AttributeError,
         RuntimeError,
         OSError,
+        OverflowError,
     ):
+        elapsed = round((time.perf_counter() - started) * 1000)
         logger.warning('{"event":"provider_failure","operation":"prism"}')
-        return Decision("block", None, "Prism unavailable")
-    if destructive >= 0.5 or reversible < 0.5 or probs["block"] >= 0.35:
-        return Decision("block", None, "Prism", probs)
-    return Decision(tier, intent, "Prism", probs)
+        return Decision("block", None, "Prism unavailable", latency_ms=elapsed)
+    if blocked:
+        return Decision("block", None, "Prism", probs, elapsed)
+    return Decision(decision.tier, decision.action, "Prism", probs, elapsed)

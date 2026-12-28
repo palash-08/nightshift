@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from .monitors import redact_fields, redact_secrets
 from .room import API_ERRORS, report_failure
+from .speech import concise
 
 MODEL = "deepseekv4.1-flash-1214"
 CHAT_PATH = "/v2/chat/completions"
@@ -57,6 +58,9 @@ _AUTHORIZE = re.compile(
     r"""(?ix)
     \b(?:i(?:'ll|\s+will|\s+have)?\s+|please\s+|you\s+should\s+)(?:restart(?:ed|ing)?|rebooted|killed|wiped)\b|^restart\s
     |\b(?:approve|confirm|authori[sz]e[ds]?|executing|running\s+the\s+command)\b
+    |(?:मंज़?[ुू]री?|अनुमति|पुष्टि|परवानगी|मान्यता|रीस्टार्ट|रिस्टार्ट|पुन्हा\s+सुरू\s+कर)
+    |(?:ஒப்புதல்|அனுமதி|உறுதிப்படுத்து|மறுதொடக்கம்|மீண்டும்\s+தொடங்க)
+    |\b(?:manzoor|manzur|manjuri|restart\s+kar)\b
     |\b(?:say|type|tap|click|reply|press|run)\s+(?:with\s+)?["'“”‘’]?(?:yes|cancel|deny)\b
     """
 )
@@ -260,61 +264,117 @@ async def answer(provider, facts: str, transcript: list[dict], question: str) ->
     return _parse_answer(_message_content(data))
 
 
+_BRIEFINGS = {
+    "en-IN": {
+        "instruction": "Use natural spoken Indian English.",
+        "unavailable": "The live summary is unavailable. Check the dashboard for the latest status.",
+        "empty": "No hosts have reported yet.",
+        "online": "The host is online.",
+        "offline": "The host is offline.",
+        "fleet": "{online} of {total} hosts {verb} online.",
+        "incident": "One incident is still open.",
+        "critical": "A monitor is reporting a failure.",
+        "metrics": "CPU {cpu} percent, RAM {ram} percent.",
+        "clear": "No incidents are open.",
+    },
+    "hinglish": {
+        "instruction": "Use crisp conversational Hinglish in Latin script only.",
+        "unavailable": "Abhi live summary available nahi hai. Dashboard par latest status dekhiye.",
+        "empty": "Abhi koi host connected nahi hai.",
+        "online": "Host online hai.",
+        "offline": "Host offline hai.",
+        "fleet": "{total} mein se {online} host online hain.",
+        "incident": "Ek incident abhi open hai.",
+        "critical": "Monitor failure detect hua hai.",
+        "metrics": "CPU {cpu} percent, RAM {ram} percent hai.",
+        "clear": "Koi incident open nahi hai.",
+    },
+    "hi-IN": {
+        "instruction": "Use natural spoken Hindi in Devanagari script.",
+        "unavailable": "अभी ताज़ा जानकारी उपलब्ध नहीं है।",
+        "empty": "अभी तक किसी सर्वर से जानकारी नहीं मिली है।",
+        "online": "सर्वर ऑनलाइन है।",
+        "offline": "सर्वर ऑफ़लाइन है।",
+        "fleet": "{total} में से {online} सर्वर ऑनलाइन हैं।",
+        "incident": "एक समस्या अब भी बनी हुई है।",
+        "critical": "एक जाँच में गड़बड़ी मिली है।",
+        "metrics": "सीपीयू का इस्तेमाल {cpu} प्रतिशत और रैम का {ram} प्रतिशत है।",
+        "clear": "अभी कोई समस्या दर्ज नहीं है।",
+    },
+    "mr-IN": {
+        "instruction": "Use natural spoken Marathi in Devanagari script.",
+        "unavailable": "सध्या ताजी माहिती उपलब्ध नाही.",
+        "empty": "अजून कोणत्याही सर्व्हरकडून माहिती आलेली नाही.",
+        "online": "सर्व्हर ऑनलाइन आहे.",
+        "offline": "सर्व्हर ऑफलाइन आहे.",
+        "fleet": "{total} पैकी {online} सर्व्हर ऑनलाइन आहेत.",
+        "incident": "एक समस्या अजून सुटलेली नाही.",
+        "critical": "एका तपासणीत बिघाड आढळला आहे.",
+        "metrics": "सीपीयूचा वापर {cpu} टक्के आणि रॅमचा {ram} टक्के आहे.",
+        "clear": "सध्या कोणतीही समस्या नोंदलेली नाही.",
+    },
+    "ta-IN": {
+        "instruction": "Use natural spoken Tamil in Tamil script.",
+        "unavailable": "தற்போதைய தகவல் கிடைக்கவில்லை.",
+        "empty": "இதுவரை எந்தச் சேவையகத்திலிருந்தும் தகவல் வரவில்லை.",
+        "online": "சேவையகம் இணைப்பில் உள்ளது.",
+        "offline": "சேவையகத்தின் இணைப்பு துண்டிக்கப்பட்டுள்ளது.",
+        "fleet": "{total} சேவையகங்களில் {online} இணைப்பில் உள்ளன.",
+        "incident": "ஒரு சிக்கல் இன்னும் தீரவில்லை.",
+        "critical": "ஒரு சோதனையில் கோளாறு கண்டறியப்பட்டுள்ளது.",
+        "metrics": "செயலி பயன்பாடு {cpu} சதவீதம், நினைவகப் பயன்பாடு {ram} சதவீதம்.",
+        "clear": "தற்போது எந்தச் சிக்கலும் பதிவாகவில்லை.",
+    },
+}
+
+
 def briefing_fallback(facts: dict | str, lang: str) -> str:
-    hinglish = lang == "hinglish"
+    phrases = _BRIEFINGS.get(lang, _BRIEFINGS["en-IN"])
     if not isinstance(facts, dict) or "hosts" not in facts:
-        return (
-            "Abhi live summary available nahi hai. Dashboard par latest status dekhiye."
-            if hinglish
-            else "The live summary is unavailable. Check the dashboard for the latest status."
-        )
+        return phrases["unavailable"]
     hosts = facts["hosts"]
     online = [host for host in hosts if host["online"]]
     if not hosts:
-        status = (
-            "Abhi koi host connected nahi hai."
-            if hinglish
-            else "No hosts have reported yet."
-        )
+        status = phrases["empty"]
     elif len(hosts) == 1:
-        state = "online" if online else "offline"
-        status = f"Host {state} hai." if hinglish else f"The host is {state}."
-    elif hinglish:
-        status = f"{len(hosts)} mein se {len(online)} host online hain."
+        status = phrases["online" if online else "offline"]
     else:
-        verb = "is" if len(online) == 1 else "are"
-        status = f"{len(online)} of {len(hosts)} hosts {verb} online."
+        status = phrases["fleet"].format(
+            online=len(online),
+            total=len(hosts),
+            verb="is" if len(online) == 1 else "are",
+        )
     if facts.get("active_incident"):
-        detail = (
-            "Ek incident abhi open hai." if hinglish else "One incident is still open."
-        )
+        detail = phrases["incident"]
     elif any(m["status"] == "critical" for m in facts.get("monitors", [])):
-        detail = (
-            "Monitor failure detect hua hai."
-            if hinglish
-            else "A monitor is reporting a failure."
+        detail = phrases["critical"]
+    elif len(online) == 1 and {"cpu_pct", "mem_pct"} <= online[0].keys():
+        detail = phrases["metrics"].format(
+            cpu=round(online[0]["cpu_pct"]), ram=round(online[0]["mem_pct"])
         )
-    elif len(online) == 1 and "cpu_pct" in online[0]:
-        h = online[0]
-        metrics = f"CPU {h['cpu_pct']:.0f} percent, RAM {h['mem_pct']:.0f} percent"
-        detail = metrics + (" hai." if hinglish else ".")
     else:
-        detail = "Koi incident open nahi hai." if hinglish else "No incidents are open."
+        detail = phrases["clear"]
     return f"{status} {detail}"
+
+
+def _briefing_script(text: str, lang: str) -> bool:
+    # Permit Latin technical terms alongside the requested script.
+    letters = {c for c in text if c.isalpha() and not c.isascii()}
+    if lang in {"hi-IN", "mr-IN"}:
+        return bool(letters) and all("\u0900" <= c <= "\u097f" for c in letters)
+    if lang == "ta-IN":
+        return bool(letters) and all("\u0b80" <= c <= "\u0bff" for c in letters)
+    return not letters
 
 
 async def briefing(provider, facts: dict | str, lang: str = "en-IN") -> str:
     if not provider:
         return briefing_fallback(facts, lang)
-    language = (
-        "Use crisp conversational Hinglish in Latin script only."
-        if lang == "hinglish"
-        else "Use natural spoken Indian English."
-    )
+    language = _BRIEFINGS.get(lang, _BRIEFINGS["en-IN"])["instruction"]
     payload = {
         "model": MODEL,
         "reasoning_effort": "none",
-        "max_tokens": 120,
+        "max_tokens": 200,
         "messages": [
             {
                 "role": "system",
@@ -340,12 +400,9 @@ async def briefing(provider, facts: dict | str, lang: str = "en-IN") -> str:
         text = _message_content(data)
         _validate_spoken(text, 400, "briefing")
         if (
-            len(text.split()) >= 45
+            concise(text, "", briefing=True) != text
+            or not _briefing_script(text, lang)
             or re.search(r"[\[\]<>|$]|^[-+]\s", text)
-            or (
-                lang == "hinglish"
-                and any(c.isalpha() and not c.isascii() for c in text)
-            )
         ):
             raise ValueError("Invalid spoken briefing")
         return text

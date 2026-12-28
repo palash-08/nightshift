@@ -50,7 +50,7 @@ Keep the controller outside the monitored host's failure domain. Use a private H
 | `GET /api/monitors` | Lists configured monitors, live states, and `config_version`. |
 | `POST /api/monitors` | Validates a structured monitor spec and adds it after Prism approval. |
 | `POST /api/monitors/prompt` | Parses natural-language intent via DeepSeek V4.1 Flash (or offline fallback), answers live multi-host VM Q&A, runs briefings, validates specs, and gates edits with Prism. |
-| `POST /api/briefing` | Generates an English (`en-IN`) or Hinglish (`hinglish`) spoken summary across connected hosts, monitors, incidents, and durable tasks. |
+| `POST /api/briefing` | Generates a spoken summary in English (`en-IN`), Hinglish (`hinglish`), Hindi (`hi-IN`), Marathi (`mr-IN`), or Tamil (`ta-IN`) across connected hosts, monitors, incidents, and durable tasks. |
 | `POST /api/monitors/{id}/pause` | Creates a 45-second pending approval to pause or timed-snooze (`duration_sec`) the monitor. |
 | `POST /api/monitors/{id}/resume` | Resumes a paused monitor immediately. |
 | `DELETE /api/monitors/{id}` | Creates a 45-second pending approval to remove the monitor. |

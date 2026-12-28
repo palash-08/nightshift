@@ -472,15 +472,28 @@ _CREDENTIAL = re.compile(
     |\bbearer\s+[a-z0-9._~+/=-]+
     |(?<![a-z])basic\s+[a-z0-9+/=]{12,}
     |\beyJ[a-z0-9_-]*\.[a-z0-9_-]+\.[a-z0-9_-]*
-    |(?:\b|_)(?:api[-_]?subscription[-_]?key|api[-_]?key|password|passwd|pwd|
+    |(?:\b|_)(?:api[-_]?subscription[-_]?key|api[-_]?key|apikey|password|passwd|pwd|
         (?:access|refresh|auth|csrf|session|id)?[-_]?token|(?:client|app)?[-_]?secret(?:[-_]?(?:access[-_]?)?key)?|
-        private[-_]?key|session(?:[-_]?id)?|(?:connect\.)?sid|jsessionid|phpsessid|
-        cookie|signature|sig|key)
+        access[-_]?key|private[-_]?key|session(?:[-_]?id)?|(?:connect\.)?sid|jsessionid|phpsessid|
+        cookie|signature|sig|key|credential|creds)
         ["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)
+    |[?&](?:auth|pass|pat|apikey|api[-_]?key|api[-_]?subscription[-_]?key|access[-_]?(?:token|key)|client[-_]?secret|token|key|secret|sig|signature|password|passwd|pwd|session(?:[-_]?id)?|sid|code|jwt|credential|creds)=[^&\s#"'\\)]+
+    |\b(?:gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[abprs]-[a-z0-9-]{10,}|AIza[a-z0-9_-]{35}|glpat-[a-z0-9_-]{20,}|npm_[a-z0-9]{20,})\b
+    |\bhooks\.slack\.com/services/[^\s"'<>)]+
+    |\bdiscord(?:app)?\.com/api/webhooks/[^\s"'<>)]+
+    |\bapi\.telegram\.org/bot[^\s/"'<>)]+
+    |/webhooks?/[a-z0-9._~-]{12,}
     |\bsk-[a-z0-9_-]+
     |\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b
     |(?<=://)[^/\s@]+@
     """
+)
+_PRIVATE_IPV4 = re.compile(
+    r"(?<![0-9.])(?:"
+    r"10(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}"
+    r"|(?:172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
+    r"(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}"
+    r")(?![0-9.])"
 )
 
 
@@ -497,6 +510,11 @@ def redact_secrets(text: str) -> str:
             text = text.replace(value, "[redacted]")
     # Match headers before flattening line breaks, so all cookie pairs are removed.
     return _CONTROL.sub(" ", _CREDENTIAL.sub("[redacted]", text))
+
+
+def redact_export(text: str) -> str:
+    """Redact credentials and non-loopback private IPv4 literals for exported Markdown."""
+    return _PRIVATE_IPV4.sub("[private-ip]", redact_secrets(text))
 
 
 def redact_fields(value):

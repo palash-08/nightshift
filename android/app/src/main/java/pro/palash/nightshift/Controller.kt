@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 data class HostProcess(val name: String, val cpu: Double, val memMb: Double)
 
@@ -142,6 +143,7 @@ data class Decision(
     val probabilities: Map<String, Double>,
     val action: String? = null,
     val outcome: String? = null,
+    val latencyMs: Int? = null,
 )
 
 data class AuditEntry(
@@ -161,6 +163,8 @@ data class Service(
     val paused: Boolean = false,
     val hostId: String = "default",
     val resumeAt: Long? = null,
+    val threshold: Double? = null,
+    val mount: String? = null,
 ) {
     val monitorKey get() = id?.let { "$hostId:$it" }
 }
@@ -704,6 +708,7 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                 probabilities = parseProbabilities(item),
                 action = item.stringOrNull("action")?.takeIf { it.isNotBlank() },
                 outcome = item.stringOrNull("outcome")?.takeIf { it.isNotBlank() }?.lowercase(),
+                latencyMs = item.intOrNull("latency_ms"),
             )
         }
 
@@ -749,6 +754,12 @@ class Controller(url: String, password: String, private val onExpired: (Controll
             }
         }
 
+        private fun JSONObject.intOrNull(key: String): Int? {
+            if (!has(key) || isNull(key)) return null
+            val value = (opt(key) as? Number)?.toDouble() ?: return null
+            return value.takeIf { it.isFinite() && it >= 0.0 && it <= Int.MAX_VALUE }?.roundToInt()
+        }
+
         private fun parsePending(json: JSONObject): Approval? {
             val pending = json.optJSONObject("pending") ?: return null
             return Approval(
@@ -787,6 +798,8 @@ class Controller(url: String, password: String, private val onExpired: (Controll
                     paused = meta?.optBoolean("paused", false) ?: false,
                     hostId = hostId,
                     resumeAt = meta?.longOrNull("unpause_at"),
+                    threshold = meta?.number("threshold"),
+                    mount = meta?.stringOrNull("mount")?.takeIf(String::isNotBlank),
                 )
             }
 

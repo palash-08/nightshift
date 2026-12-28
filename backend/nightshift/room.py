@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
@@ -10,7 +11,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from .monitors import redact_secrets
+from .monitors import redact_export, redact_secrets
 from .prism_gate import APPROVE, DENY, REPAIRS, Decision, classify, normalize
 from .sandbox import Sandbox
 from .speech import concise, speech_for
@@ -37,7 +38,7 @@ def report_failure(operation):
 
 async def classify_with_timeout(scenario, text, provider):
     try:
-        return await asyncio.wait_for(classify(scenario, text, provider), 7)
+        return await classify(scenario, text, provider)
     except API_ERRORS:
         report_failure("prism")
         return Decision("block", None, "Prism unavailable")
@@ -95,6 +96,124 @@ class Room:
             "live": bool(self.provider),
             "repair": REPAIRS.get(self.sandbox.scenario, (None, None))[1],
         }
+
+    def postmortem(self):
+        """Export a point-in-time view without mutating state; callers expire first."""
+        state = self.snapshot()
+        generated_at = int(time.time() * 1000)
+
+        def timestamp(ms):
+            return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(
+                timespec="seconds"
+            )
+
+        def item(*fields):
+            # Keep user text inside one code span, even for pasted Markdown or HTML.
+            parts = []
+            for field in fields:
+                if field is not None:
+                    clean = " ".join(redact_export(str(field)).split())
+                    parts.append(clean.replace("`", "'"))
+            return "- `" + " · ".join(parts) + "`"
+
+        last_resolved = state.get("last_resolved")
+        incident_label = state["incident_id"] or "None"
+        if not state["incident_id"] and last_resolved:
+            resolved_ref = " · ".join(
+                part
+                for part in (
+                    last_resolved.get("id"),
+                    last_resolved.get("host_id"),
+                    last_resolved.get("name"),
+                )
+                if part
+            )
+            if resolved_ref:
+                incident_label = f"None (last resolved: {resolved_ref})"
+
+        lines = [
+            "# Nightshift post-mortem",
+            "",
+            item("Generated", timestamp(generated_at)),
+            item("Phase", state["phase"]),
+            item("Scenario", state["scenario"] or "None"),
+            item("Incident", incident_label),
+            "",
+            "## Hosts",
+            "",
+        ]
+        if "hosts" not in state:
+            lines.append("Sandbox")
+        elif not state["hosts"]:
+            lines.append("No hosts have reported.")
+        for host in state.get("hosts", []):
+            metrics = None
+            if host["online"] and host["metrics_available"]:
+                metrics = (
+                    f"CPU {host['cpu_pct']:g}% · RAM {host['mem_pct']:g}% · "
+                    f"Disk {host['disk_pct']:g}%"
+                )
+            lines.append(
+                item(host["id"], "online" if host["online"] else "offline", metrics)
+            )
+        lines.extend(["", "## Services", ""])
+        for service in state["services"]:
+            lines.append(
+                item(
+                    service["host_id"],
+                    service["name"],
+                    service["status"],
+                    service["detail"],
+                )
+            )
+        if not state["services"]:
+            lines.append("No services reported.")
+
+        lines.extend(["", "## Decision", ""])
+        decision = state["decision"]
+        if decision:
+            ms = decision.get("latency_ms")
+            lines.append(
+                item(
+                    decision.get("source"),
+                    f"{ms} ms" if ms is not None else None,
+                    decision.get("tier"),
+                    decision.get("action"),
+                    decision.get("outcome"),
+                )
+            )
+        else:
+            lines.append("No decision recorded.")
+
+        detective = state.get("durable", {}).get("detective")
+        lines.extend(["", "## Detective", ""])
+        if detective:
+            if detective.get("incident_id") != state["incident_id"]:
+                lines.append("Previous incident")
+            confidence = detective.get("confidence")
+            lines.append(
+                item(
+                    detective.get("incident_id"),
+                    detective.get("source"),
+                    detective.get("brief"),
+                    detective.get("action"),
+                    f"Confidence {confidence:.0%}" if confidence is not None else None,
+                )
+            )
+        else:
+            lines.append("No investigation recorded.")
+
+        lines.extend(["", "## Audit (UTC)", ""])
+        for entry in reversed(state["audit"]):
+            lines.append(item(timestamp(entry["at"]), entry["tier"], entry["message"]))
+        if not state["audit"]:
+            lines.append("No activity recorded.")
+        lines.extend(["", "## Transcript", ""])
+        for line in state["transcript"]:
+            lines.append(item(line["speaker"], line["text"]))
+        if not state["transcript"]:
+            lines.append("No conversation recorded.")
+        return {"markdown": "\n".join(lines) + "\n", "generated_at": generated_at}
 
     def log(self, message, tier="info"):
         self.audit = [
@@ -212,7 +331,7 @@ class Room:
         if not self.pending:
             outcome = {"safe": "safe", "confirm": "pending", "block": "blocked"}
             self.decision = {**vars(verdict), "outcome": outcome[verdict.tier]}
-        self.log(f"{verdict.source} · {text}", verdict.tier)
+        self.log(f"{verdict.audit_source} · {text}", verdict.tier)
         if verdict.tier == "safe":
             self.line(
                 self.sandbox.inspect(),

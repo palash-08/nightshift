@@ -1,18 +1,6 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Full bleed behind the launcher's adaptive mask. -->
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:startX="16" android:startY="14" android:endX="85" android:endY="96"
-                android:startColor="#323579" android:centerColor="#131C42" android:endColor="#070B16" />
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0H108V108H0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="49" android:centerY="56"
-                android:gradientRadius="35" android:startColor="#AA4F61EA" android:endColor="#004F61EA" />
-        </aapt:attr>
-    </path>
+    <!-- Full bleed warm oat/sand behind the launcher's adaptive mask. -->
+    <path android:fillColor="#EFE8DC" android:pathData="M0,0H108V108H0Z" />
 </vector>

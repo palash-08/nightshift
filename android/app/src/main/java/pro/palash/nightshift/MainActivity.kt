@@ -18,6 +18,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.runtime.*
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -95,10 +96,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val barColor = android.graphics.Color.rgb(0xF4, 0xEF, 0xE6)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.light(barColor, barColor),
+            navigationBarStyle = SystemBarStyle.light(barColor, barColor),
         )
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
         setContent {
             val current = room
             if (current == null) {
@@ -140,11 +146,8 @@ class MainActivity : ComponentActivity() {
                     resumed = resumed,
                     onMonitorPrompt = { text, done ->
                         val pendingKind = if (current.pending != null) pendingReplyKind(text) else null
-                        when {
-                            pendingKind != null -> send(current, pendingKind, onDone = done)
-                            current.pending != null -> send(current, "say", text, onDone = done)
-                            else -> request(current, speak = handsFree, onDone = { done(it == null) }) { it.promptMonitor(current, text) }
-                        }
+                        if (pendingKind != null) send(current, pendingKind, onDone = done)
+                        else request(current, speak = handsFree, onDone = { done(it == null) }) { it.promptMonitor(current, text) }
                     },
                     onMonitorAction = { id, action, seconds ->
                         request(current) { api ->
@@ -154,8 +157,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onSay = { text, done ->
                         val pendingKind = if (current.pending != null) pendingReplyKind(text) else null
-                        if (pendingKind != null) send(current, pendingKind, onDone = done)
-                        else send(current, "say", text, onDone = done)
+                        when {
+                            pendingKind != null -> send(current, pendingKind, onDone = done)
+                            current.phase == "standby" && current.pending != null ->
+                                request(current, speak = handsFree, onDone = { done(it == null) }) { it.promptMonitor(current, text) }
+                            else -> send(current, "say", text, onDone = done)
+                        }
                     },
                     onBriefing = { lang -> request(current, speak = true) { it.briefing(lang) } },
                     onAdd = { spec, done ->

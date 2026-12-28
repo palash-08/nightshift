@@ -178,7 +178,14 @@ export function speak(line, live, warn, onExpired, getPendingId) {
       return warn("Audio unavailable. Follow the transcript.");
     }
     const speech = new SpeechSynthesisUtterance(line.spoken);
-    speech.lang = "en-IN";
+    const synthLangs = {
+      "en-IN": "en-IN",
+      hinglish: "hi-IN",
+      "hi-IN": "hi-IN",
+      "mr-IN": "mr-IN",
+      "ta-IN": "ta-IN",
+    };
+    speech.lang = synthLangs[line.lang] || "en-IN";
     const finish = () => {
       if (token !== playToken) return;
       clearTimeout(speechTimer);

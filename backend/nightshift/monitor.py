@@ -53,7 +53,14 @@ from .monitors import (
     sanitize_host_id,
     sanitize_log,
 )
-from .prism_gate import Decision, classify, classify_monitor_action, normalize
+from .prism_gate import (
+    APPROVE,
+    DENY,
+    Decision,
+    classify,
+    classify_monitor_action,
+    normalize,
+)
 from .room import API_ERRORS, Room, classify_with_timeout, report_failure
 from .speech import concise, fleet_summary
 
@@ -62,6 +69,13 @@ logger = logging.getLogger(__name__)
 BASE_MONITOR_ID = "worker"
 DEFAULT_COOLDOWN_SEC = 600
 HEARTBEAT_TIMEOUT = 15
+BRIEFING_LANGUAGES = {
+    "english": "en-IN",
+    "hinglish": "hinglish",
+    "hindi": "hi-IN",
+    "marathi": "mr-IN",
+    "tamil": "ta-IN",
+}
 
 
 @dataclass(frozen=True)
@@ -267,7 +281,7 @@ class PromptRequest(BaseModel):
 
 class BriefingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    lang: Literal["en-IN", "hinglish"] = "en-IN"
+    lang: Literal["en-IN", "hinglish", "hi-IN", "mr-IN", "ta-IN"] = "en-IN"
 
 
 class InvestigationRequest(BaseModel):
@@ -1098,6 +1112,7 @@ class MonitorRoom(Room):
         if recovered:
             spec = self.monitors.get(mid)
             self.last_resolved = {
+                "id": self.incident,
                 "name": spec.name
                 if spec
                 else ("Heartbeat" if self.incident_kind == "heartbeat" else "Worker"),
@@ -1173,8 +1188,8 @@ class MonitorRoom(Room):
                     and plan.confidence >= 0.8
                     and self.settings.policy == "autonomous"
                 ):
-                    verdict = await asyncio.wait_for(
-                        classify("worker_down", "Restart worker", self.provider), 5
+                    verdict = await classify(
+                        "worker_down", "Restart worker", self.provider, timeout=5
                     )
         except API_ERRORS:
             report_failure("investigation")
@@ -1193,6 +1208,7 @@ class MonitorRoom(Room):
             else "Probe fallback"
         )
         if verdict:
+            self.log(f"{verdict.audit_source} · restart assessment", verdict.tier)
             self.decision = {**vars(verdict), "outcome": "blocked"}
         recent = (
             self.db.execute(
@@ -1588,34 +1604,21 @@ class MonitorRoom(Room):
                 409, "Resolve or close the active incident before pausing this monitor."
             )
 
-    async def _authorize(self, action, request, scope):
-        if not self.provider:
-            raise HTTPException(403, "Prism safety gate requires SARVAM_API_KEY.")
-        try:
-            verdict = await asyncio.wait_for(
-                classify_monitor_action(action, request, self.provider, scope), 8
-            )
-        except API_ERRORS:
-            report_failure("prism")
-            raise HTTPException(403, "Prism unavailable. Nothing changed.") from None
-        if verdict.tier == "block" or verdict.action != action:
-            raise HTTPException(
-                403, "Prism could not approve this request. Nothing changed."
-            )
-        return verdict
-
     async def _authorize_change(self, action, request, scope, revision):
-        try:
-            return await self._authorize(action, request, scope)
-        except HTTPException as exc:
-            if exc.status_code != 403:
-                raise
-            async with self.lock:
-                self.expire()
-                # A delayed veto must never cancel a newer operator's approval.
-                self.check_revision(revision)
-                result = self._respond(request, "blocked", exc.detail)
-            raise HTTPException(403, result["reply"]) from None
+        verdict = await classify_monitor_action(action, request, self.provider, scope)
+        if verdict.tier != "block" and verdict.action == action:
+            return verdict
+        detail = (
+            "Prism could not approve this request. Nothing changed."
+            if self.provider
+            else "Prism safety gate requires SARVAM_API_KEY."
+        )
+        async with self.lock:
+            self.expire()
+            # A delayed veto must never cancel a newer operator's approval.
+            self.check_revision(revision)
+            result = self._respond(request, "blocked", detail, verdict)
+        raise HTTPException(403, result["reply"]) from None
 
     async def add_monitor(
         self, data: MonitorRequest, *, prompt=None, revision=None
@@ -1688,6 +1691,8 @@ class MonitorRoom(Room):
         self._finish_approval()
         self.decision = {**vars(verdict), "outcome": "safe"}
         self.line(request, "You")
+        if verdict.tier == "safe":
+            self.log(f"{verdict.audit_source} · {action}", "safe")
         if action == "add_monitor":
             reply = self._add_monitor_spec(spec)
         elif action == "resume_monitor":
@@ -1705,7 +1710,7 @@ class MonitorRoom(Room):
                 "expires": time.time() + 45,
             }
             reply = f"{label}? Confirm or cancel within 45 seconds."
-            self.log(f"{verdict.source} · pending · {label}", "confirm")
+            self.log(f"{verdict.audit_source} · pending · {label}", "confirm")
         spoken = (
             f"Watching {spec.name} every {spec.interval} seconds."
             if action == "add_monitor"
@@ -2253,13 +2258,15 @@ class MonitorRoom(Room):
     async def prompt(self, text: str, revision: str | None = None) -> dict:
         cleaned = text.strip()
         phrase = normalize(cleaned)
-        if re.fullmatch(
+        languages = "|".join(BRIEFING_LANGUAGES)
+        match = re.fullmatch(
             r"(?:(?:can|could|would) you )?(?:please )?(?:(?:give|read|tell|show) me )?(?:(?:a|the|my) )?"
-            r"(?:(?:morning|status|daily|quick|fleet|hinglish|english) )*"
-            r"(?:briefing|summary)(?: in (?:hinglish|english))?(?: please)?",
+            rf"(?:(?:morning|status|daily|quick|fleet|({languages})) )*"
+            rf"(?:briefing|summary)(?: in ({languages}))?(?: please)?",
             phrase,
-        ):
-            lang = "hinglish" if "hinglish" in phrase else "en-IN"
+        )
+        if match:
+            lang = BRIEFING_LANGUAGES[match[2] or match[1] or "english"]
             return {
                 "handled": True,
                 "intent": "briefing",
@@ -2314,7 +2321,13 @@ class MonitorRoom(Room):
         self.line(text, "You")
         approval = False
         if verdict:
-            self.log(f"{verdict.source} · {text}", verdict.tier)
+            self.log(f"{verdict.audit_source} · {text}", verdict.tier)
+        else:
+            self.log(
+                f"{intent} · {redact_secrets(text)[:80]}",
+                "block" if intent == "blocked" else "safe",
+            )
+        if verdict and intent != "blocked":
             if verdict.tier == "confirm" and self.eligible:
                 self._finish_approval()
                 approval = True
@@ -2331,11 +2344,6 @@ class MonitorRoom(Room):
             elif verdict.tier != "safe":
                 intent = "blocked"
                 reply = "I can't do that. Ask for status or manage a monitor."
-        else:
-            self.log(
-                f"{intent} · {redact_secrets(text)[:80]}",
-                "block" if intent == "blocked" else "safe",
-            )
         # Questions, lists and briefings keep an existing approval and its
         # original deadline. A blocked command always invalidates it.
         if intent == "blocked":
@@ -2422,6 +2430,23 @@ class MonitorRoom(Room):
                 return result["snapshot"]
         result = await self._answer(text, event.revision, in_call=True)
         return result["snapshot"]
+
+    async def apply(self, event):
+        async with self.lock:
+            self.expire()
+            self.check_revision(event.revision)
+            if (
+                event.kind == "say"
+                and self.phase == "standby"
+                and self.pending
+                and normalize(event.value) not in APPROVE | DENY
+            ):
+                revision = self.revision
+            else:
+                revision = None
+        if revision is not None:
+            return (await self.prompt(event.value, revision))["snapshot"]
+        return await super().apply(event)
 
     async def trigger(self, event):
         raise HTTPException(409, "Live monitoring is enabled")

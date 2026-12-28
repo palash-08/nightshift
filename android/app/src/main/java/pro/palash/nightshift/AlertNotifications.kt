@@ -98,7 +98,7 @@ class AlertNotifications(context: Context) {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            .setColor(0xFF818CF8.toInt())
+            .setColor(0xFF4F3B28.toInt())
             .setCategory(Notification.CATEGORY_CALL)
             .setOnlyAlertOnce(refresh)
             .apply {

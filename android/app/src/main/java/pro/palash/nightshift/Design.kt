@@ -3,47 +3,54 @@ package pro.palash.nightshift
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke as Outline
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
-internal val Night = Color(0xFF090E1C)
-internal val Panel = Color(0xFF131D31)
-internal val Raised = Color(0xFF1C2943)
-internal val Chip = Color(0xFF263550)
-internal val Stroke = Color(0xFF94A3B8).copy(alpha = .18f)
-internal val Ink = Color(0xFFF2F6FF)
-internal val Faint = Color(0xFFAABBD6)
-internal val Mint = Color(0xFF54E0B2)
-internal val Amber = Color(0xFFFBBF24)
-internal val Rose = Color(0xFFFB7185)
-internal val Cyan = Color(0xFF69D7FA)
-internal val Violet = Color(0xFFA78BFA)
-internal val Indigo = Color(0xFF6366F1)
-internal val Periwinkle = Color(0xFF9EABFF)
-internal val Lavender = Color(0xFFC3CDFF)
-internal val Brand = Brush.linearGradient(listOf(Indigo, Periwinkle, Cyan))
-internal val Action = Brush.linearGradient(listOf(Color(0xFF5149BB), Color(0xFF4353BC), Color(0xFF3564AC)))
+// Warm parchment + light-brown light tokens matching the web console.
+internal val Frame = Color(0xFFF4EFE6)
+internal val CanvasBg = Color(0xFFF8F4ED)
+internal val Panel = Color(0xFFFCFAF6)
+internal val Control = Color(0xFFEFE8DC)
+internal val Raised = Color(0xFFE8DFD1)
+internal val Active = Color(0xFFDFD1BD)
+internal val PrimaryFill = Color(0xFFD6C1A6)
+internal val PrimaryEdge = Color(0x3D4F3B28)
+internal val Stroke = Color(0x242F261E)
+internal val Edge = Color(0x3D2F261E)
+internal val Ink = Color(0xFF2F261E)
+internal val Title = Color(0xFF4F3B28)
+internal val Muted = Color(0xFF655443)
+internal val Faint = Color(0xFF8A7763) // Decorative only.
+internal val Accent = Color(0xFF8C6D4E)
+internal val Focus = Color(0xFF6E543B)
+internal val Safe = Color(0xFF255A3E)
+internal val SafeTint = Color(0xFF3B825B)
+internal val Confirm = Color(0xFF7A4B10)
+internal val ConfirmTint = Color(0xFFB8741E)
+internal val ConfirmFill = Color(0xFFE0B370)
+internal val Block = Color(0xFF942E22)
+internal val BlockTint = Color(0xFFB54033)
+
 internal val GroupShape = RoundedCornerShape(20.dp)
 internal val FieldShape = RoundedCornerShape(16.dp)
 internal val Pill = RoundedCornerShape(50)
@@ -53,35 +60,49 @@ internal val Mono = FontFamily.Monospace
 @Composable
 internal fun NightshiftTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Periwinkle, onPrimary = Night, secondary = Cyan,
-            background = Night, surface = Panel, surfaceContainer = Raised,
-            onBackground = Ink, onSurface = Ink, onSurfaceVariant = Faint,
-            outline = Stroke, outlineVariant = Stroke, error = Rose,
-            primaryContainer = Chip, onPrimaryContainer = Ink, secondaryContainer = Raised,
-            onSecondaryContainer = Ink, onSecondary = Night, surfaceVariant = Raised,
-            surfaceContainerHigh = Panel, surfaceTint = Color.Transparent,
+        colorScheme = lightColorScheme(
+            primary = Title,
+            onPrimary = Panel,
+            primaryContainer = PrimaryFill,
+            onPrimaryContainer = Ink,
+            secondary = Accent,
+            onSecondary = Panel,
+            secondaryContainer = Active,
+            onSecondaryContainer = Ink,
+            tertiary = Safe,
+            onTertiary = Panel,
+            background = Frame,
+            onBackground = Ink,
+            surface = Panel,
+            onSurface = Ink,
+            surfaceVariant = Control,
+            onSurfaceVariant = Muted,
+            surfaceContainerLowest = Panel,
+            surfaceContainerLow = CanvasBg,
+            surfaceContainer = Control,
+            surfaceContainerHigh = Raised,
+            surfaceContainerHighest = Active,
+            surfaceTint = Color.Transparent,
+            outline = Edge,
+            outlineVariant = Stroke,
+            error = Block,
+            onError = Panel,
+            errorContainer = BlockTint.copy(alpha = 0.14f),
+            onErrorContainer = Block,
         ),
         content = content,
     )
 }
 
-internal fun Modifier.midnight(hero: Boolean = false) = background(
-    Brush.verticalGradient(listOf(Night, Color(0xFF0D1527), Night)),
-).drawBehind {
-    val r = if (hero) 400.dp.toPx() else 280.dp.toPx()
-    drawRect(Brush.radialGradient(listOf(Indigo.copy(if (hero) .28f else .13f), Color.Transparent),
-        Offset(size.width * .12f, 0f), r))
-    drawRect(Brush.radialGradient(listOf(Cyan.copy(.065f), Color.Transparent),
-        Offset(size.width, size.height * .08f), r * .76f))
-}
+internal fun Modifier.parchment(canvas: Boolean = false) =
+    background(if (canvas) CanvasBg else Frame)
 
 @Composable
 internal fun CardPanel(tint: Color? = null, content: @Composable ColumnScope.() -> Unit) {
-    val edge = tint?.copy(.36f) ?: Stroke
+    val edge = tint?.copy(alpha = 0.30f) ?: Stroke
     Column(
         Modifier.fillMaxWidth().clip(GroupShape).background(Panel)
-            .background(tint?.copy(.08f) ?: Color.Transparent)
+            .background(tint?.copy(alpha = 0.06f) ?: Color.Transparent)
             .border(1.dp, edge, GroupShape).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
@@ -90,11 +111,14 @@ internal fun CardPanel(tint: Color? = null, content: @Composable ColumnScope.() 
 
 @Composable
 internal fun Heading(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, letterSpacing = (-.35).sp)
+    Text(
+        text, modifier, color = Title, fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp, letterSpacing = (-.3).sp,
+    )
 }
 
 @Composable
-internal fun Caption(text: String, color: Color = Faint, mono: Boolean = false, modifier: Modifier = Modifier) {
+internal fun Caption(text: String, color: Color = Muted, mono: Boolean = false, modifier: Modifier = Modifier) {
     Text(text, modifier, color, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = if (mono) Mono else null)
 }
 
@@ -102,22 +126,32 @@ internal fun Caption(text: String, color: Color = Faint, mono: Boolean = false, 
 internal fun Dot(tone: Color, pulse: Boolean = false) {
     val glow = if (pulse) {
         rememberInfiniteTransition(label = "heartbeat").animateFloat(
-            .1f, .34f, infiniteRepeatable(tween(1200), RepeatMode.Reverse), label = "halo",
+            .12f, .32f, infiniteRepeatable(tween(1200), RepeatMode.Reverse), label = "halo",
         )
     } else null
     Canvas(Modifier.size(14.dp)) {
-        drawCircle(tone.copy(glow?.value ?: .14f))
+        drawCircle(tone.copy(glow?.value ?: .16f))
         drawCircle(tone, size.minDimension * .24f)
     }
 }
 
 @Composable
-internal fun Badge(text: String, tone: Color, pulse: Boolean = false, maxLines: Int = 1) {
+internal fun Badge(
+    text: String,
+    tone: Color,
+    pulse: Boolean = false,
+    maxLines: Int = 1,
+    fill: Color = tone,
+) {
     Row(
-        Modifier.clip(FieldShape).background(tone.copy(.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Modifier.clip(FieldShape)
+            .background(fill.copy(alpha = 0.12f))
+            .border(1.dp, fill.copy(alpha = 0.22f), FieldShape)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (pulse) Dot(tone, pulse = true)
+        if (pulse) Dot(fill, pulse = true)
         Text(
             text, color = tone, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
             maxLines = maxLines, overflow = TextOverflow.Ellipsis,
@@ -127,37 +161,76 @@ internal fun Badge(text: String, tone: Color, pulse: Boolean = false, maxLines: 
 
 @Composable
 internal fun Choice(
-    label: String, selected: Boolean, enabled: Boolean = true, tone: Color = Lavender,
-    mono: Boolean = false, onClick: () -> Unit,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    tone: Color = Title,
+    mono: Boolean = false,
+    minHeight: Dp = 48.dp,
+    onClick: () -> Unit,
 ) {
+    val neutral = tone == Title || tone == Accent || tone == Focus || tone == Muted
+    val bg = when {
+        !enabled && !selected -> Raised
+        selected && neutral -> Active
+        selected -> tone.copy(alpha = 0.14f)
+        else -> Control
+    }
+    val border = when {
+        selected && neutral -> PrimaryEdge
+        selected -> tone.copy(alpha = 0.36f)
+        else -> Stroke
+    }
+    val textColor = when {
+        !enabled -> Muted.copy(alpha = 0.6f)
+        selected -> tone
+        else -> Muted
+    }
     Box(
-        Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clip(Pill)
-            .background(if (selected) tone.copy(.16f) else Raised)
-            .border(1.dp, if (selected) tone.copy(.44f) else Stroke, Pill)
+        Modifier.heightIn(min = minHeight).widthIn(min = 48.dp).clip(Pill)
+            .background(bg)
+            .border(1.dp, border, Pill)
             .semantics { this.selected = selected }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected && enabled) tone else Faint, fontSize = 13.sp,
-            fontWeight = FontWeight.Medium, fontFamily = if (mono) Mono else null)
+        Text(
+            label,
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontFamily = if (mono) Mono else null,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 internal fun Primary(
-    label: String, enabled: Boolean, modifier: Modifier = Modifier, icon: Glyph? = null, onClick: () -> Unit,
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    icon: Glyph? = null,
+    onClick: () -> Unit,
 ) {
+    val textColor = if (enabled) Ink else Muted.copy(alpha = 0.65f)
     Row(
-        modifier.heightIn(min = 50.dp).clip(FieldShape).background(if (enabled) Action else SolidColor(Chip))
-            .border(1.dp, if (enabled) Periwinkle.copy(.66f) else Stroke, FieldShape)
+        modifier.heightIn(min = 50.dp).clip(FieldShape)
+            .background(if (enabled) PrimaryFill else Raised)
+            .border(1.dp, if (enabled) PrimaryEdge else Stroke, FieldShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) Symbol(icon, if (enabled) Color.White else Faint)
-        Text(label, color = if (enabled) Color.White else Faint, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        if (icon != null) Symbol(icon, textColor)
+        Text(
+            label, color = textColor, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -197,33 +270,38 @@ internal fun Symbol(icon: Glyph, tint: Color, size: Dp = 20.dp, description: Str
     Canvas(Modifier.size(size).semantics { if (description != null) contentDescription = description }) {
         scale(this.size.width / 24f, pivot = Offset.Zero) {
             if (icon == Glyph.Stop) drawPath(path, tint)
-            else drawPath(path, tint, style = Outline(if (icon == Glyph.More) 3.2f else 1.8f,
-                cap = StrokeCap.Round, join = StrokeJoin.Round))
+            else drawPath(
+                path, tint,
+                style = Outline(if (icon == Glyph.More) 3.2f else 1.8f,
+                    cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
         }
     }
 }
 
+/** Matches the web console favicon: oat tile, espresso crescent, sage pulse. */
 @Composable
 internal fun BrandMark(size: Dp) {
-    val shape = RoundedCornerShape(30)
+    val shape = RoundedCornerShape(28)
     val crescent = remember {
-        PathParser().parsePathString("M12 2C2 3 -1 16 8 21C14 24 21 20 22 14C17 18 11 16 9 12C7 8 9 4 12 2Z").toPath()
+        PathParser().parsePathString("M26,22 A13,13 0 0,1 12,4 A13,13 0 1,0 26,22 Z").toPath()
+    }
+    val pulse = remember {
+        PathParser().parsePathString("M15,13 H19 L21,7 L25,17 L27,13 H30").toPath()
     }
     Box(
-        Modifier.size(size).drawBehind {
-            drawCircle(Brush.radialGradient(listOf(Indigo.copy(.6f), Color.Transparent),
-                radius = this.size.width), radius = this.size.width)
-        }.clip(shape).background(Brush.linearGradient(listOf(Color(0xFF404895), Color(0xFF1B2B52), Color(0xFF12567B))))
-            .border(1.dp, Brand, shape),
+        Modifier.size(size)
+            .clip(shape)
+            .background(Control)
+            .border(1.dp, PrimaryEdge, shape),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(size * .73f)) {
-            scale(this.size.width / 24f, pivot = Offset.Zero) {
-                drawPath(crescent, Brush.linearGradient(listOf(Color.White, Cyan, Periwinkle), end = Offset(13f, 21f)))
+        Canvas(Modifier.fillMaxSize().padding(size * 0.1f)) {
+            scale(this.size.width / 32f, pivot = Offset.Zero) {
+                val stroke = Outline(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawPath(crescent, Title, style = stroke)
+                drawPath(pulse, SafeTint, style = stroke)
             }
-        }
-        Box(Modifier.align(Alignment.TopEnd).padding(top = size * .2f, end = size * .10f)) {
-            Symbol(Glyph.Pulse, Mint, size * .45f)
         }
     }
 }
@@ -237,8 +315,8 @@ internal fun SpeakingWave() {
         repeat(5) { i ->
             val x = size.width * (.1f + i * .2f)
             val amplitude = size.height * (.25f + .14f * sin(phase.value + i * 1.45f))
-            drawLine(Brand, Offset(x, center.y - amplitude), Offset(x, center.y + amplitude),
-                2.5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(Title, Offset(x, center.y - amplitude), Offset(x, center.y + amplitude),
+                2.4.dp.toPx(), cap = StrokeCap.Round)
         }
     }
 }
@@ -247,43 +325,54 @@ internal fun SpeakingWave() {
 internal fun CallOrb(incoming: Boolean = false, diameter: Dp = 164.dp) {
     val transition = rememberInfiniteTransition(label = "voice")
     val phase = transition.animateFloat(
-        0f, (2 * PI).toFloat(), infiniteRepeatable(tween(if (incoming) 2200 else 3800, easing = LinearEasing)),
+        0f, (2 * PI).toFloat(),
+        infiniteRepeatable(tween(if (incoming) 2200 else 3800, easing = LinearEasing)),
         label = "wave",
     )
+    val ringTone = if (incoming) BlockTint else SafeTint
+    val barTone = if (incoming) Block else Safe
     Canvas(Modifier.size(diameter)) {
         val angle = phase.value
         val beat = (1f + sin(angle)) / 2f
         val r = size.width / 2
-        val halo = if (incoming) Rose else Cyan
-        drawCircle(Brush.radialGradient(listOf(Indigo.copy(.5f), halo.copy(.18f), Color.Transparent),
-            radius = r * 1.36f), r * 1.36f)
         repeat(3) { i ->
-            drawCircle(halo.copy(.36f - .1f * i), r * (.64f + .12f * i + .07f * beat), style = Outline(1.dp.toPx()))
+            drawCircle(
+                ringTone.copy(alpha = 0.28f - 0.08f * i),
+                r * (.62f + .12f * i + .05f * beat),
+                style = Outline(1.2.dp.toPx()),
+            )
         }
-        drawCircle(Brush.linearGradient(listOf(Cyan, Indigo, if (incoming) Rose else Violet)), r * .6f)
-        drawCircle(Brush.radialGradient(listOf(Color(0xFF394C9B), Color(0xFF121D43)), center - Offset(.19f*r, .24f*r), r), r * .55f)
+        drawCircle(Control, r * .56f)
+        drawCircle(ringTone.copy(alpha = 0.12f), r * .56f)
+        drawCircle(ringTone.copy(alpha = 0.42f), r * .56f, style = Outline(1.4.dp.toPx()))
         for (i in -4..4) {
-            val x = center.x + i * r * .09f
-            val half = r * (.07f + (.5f + .5f * sin(2 * angle + i * 1.32f)) * (.25f - .047f * kotlin.math.abs(i)))
-            drawLine(Brush.verticalGradient(listOf(Color.White, Cyan), center.y - half, center.y + half),
-                Offset(x, center.y - half), Offset(x, center.y + half), .047f * r, StrokeCap.Round)
+            val x = center.x + i * r * .085f
+            val half = r * (.065f + (.5f + .5f * sin(2 * angle + i * 1.32f)) * (.22f - .04f * abs(i)))
+            drawLine(barTone, Offset(x, center.y - half), Offset(x, center.y + half), .045f * r, StrokeCap.Round)
         }
     }
 }
 
 @Composable
 internal fun FilterStrip(options: List<Pair<String, Int>>, selectedIndex: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(FieldShape).background(Panel).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(
+        Modifier.fillMaxWidth().clip(FieldShape).background(Raised)
+            .border(1.dp, Stroke, FieldShape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         options.forEachIndexed { index, (label, count) ->
             val active = index == selectedIndex
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
-                .background(if (active) Chip else Color.Transparent)
-                .semantics { selected = active }.clickable(role = Role.Tab) { onSelect(index) }
-                .padding(horizontal = 2.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(count.toString(), color = if (active) Cyan else Ink, fontSize = 19.sp,
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(if (active) Panel else Color.Transparent)
+                    .then(if (active) Modifier.border(1.dp, Stroke, RoundedCornerShape(12.dp)) else Modifier)
+                    .semantics { selected = active }.clickable(role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = 2.dp, vertical = 9.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(count.toString(), color = if (active) Title else Muted, fontSize = 19.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                Text(label, color = if (active) Ink else Faint, fontSize = 12.sp, lineHeight = 17.sp,
+                Text(label, color = if (active) Ink else Muted, fontSize = 12.sp, lineHeight = 17.sp,
                     maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }

@@ -424,6 +424,12 @@ def create_app(provider=None, *, monitor=None):
             room.expire()
             return room.snapshot()
 
+    @app.get("/api/export/postmortem")
+    async def export_postmortem():
+        async with room.lock:
+            room.expire()
+            return room.postmortem()
+
     @app.post("/api/events")
     async def event(data: Event):
         return await room.apply(data)

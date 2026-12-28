@@ -148,10 +148,13 @@ class Sarvam:
         return redact_secrets(data["transcript"]).strip()
 
     async def speak(self, text: str, lang: str = "en-IN"):
-        # Bulbul v4 REST uses language_code and language-specific persona IDs.
+        # Bulbul v4 REST uses language_code (target_language_code in some SDKs).
+        # https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/best-practices
         language, speaker = {
             "hi-IN": ("hi-IN", "simran_hi_conversation"),
             "hinglish": ("hi-IN", "simran_enhi_customer"),
+            "mr-IN": ("mr-IN", "neha_mr_narration"),
+            "ta-IN": ("ta-IN", "gokul_ta_narration"),
         }.get(lang, ("en-IN", "simran_en_customer"))
         data = await self.post(
             "/text-to-speech",

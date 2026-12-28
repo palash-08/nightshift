@@ -63,6 +63,25 @@ const scenarios = [
   ["cpu_99", Cpu, "Spike CPU", "99%"],
   ["disk_100", HardDrive, "Fill disk", "100%"],
 ];
+const briefingLanguages = [
+  ["en-IN", "EN"],
+  ["hinglish", "Hinglish"],
+  ["hi-IN", "हिन्दी"],
+  ["mr-IN", "मराठी"],
+  ["ta-IN", "தமிழ்"],
+];
+const briefingLangKey = "nightshift-briefing-lang";
+const supportedLanguage = (lang) =>
+  briefingLanguages.some(([key]) => key === lang) ? lang : null;
+
+function savedBriefingLanguage() {
+  try {
+    return supportedLanguage(localStorage.getItem(briefingLangKey));
+  } catch {
+    return null;
+  }
+}
+
 const icons = {
   nginx: Server,
   api: Box,
@@ -1134,15 +1153,25 @@ function gateStatus(room) {
   return decision ? "No active approval" : "Waiting for a request";
 }
 
+function prismLatency(decision) {
+  return Number.isFinite(decision?.latency_ms) && decision.latency_ms >= 0
+    ? `Prism · ${decision.latency_ms} ms`
+    : null;
+}
+
 function Gate({ room }) {
   const { decision: d } = room;
+  const latency = prismLatency(d);
   return (
     <section className="panel gate">
       <div className="heading">
         <ShieldCheck />
         Safety gate{" "}
-        <span className={"ml-auto tiny " + (d?.tier || "")}>
-          {d?.source || (room.live ? "Prism enabled" : "Local rules")}
+        <span className="gate-badges">
+          <span className={"tiny " + (d?.tier || "")}>
+            {d?.source || (room.live ? "Prism enabled" : "Local rules")}
+          </span>
+          {latency && <span className="tiny">{latency}</span>}
         </span>
       </div>
       {d?.probabilities && (
@@ -1257,13 +1286,156 @@ function DurableWorkflows({ durable, now }) {
   );
 }
 
-function Audit({ audit }) {
+// Export only display fields. Scrub credentials again before sharing free text
+// and keep each field on a single line of Markdown.
+function summaryText(value) {
+  return String(value)
+    .replace(
+      /\b(?:authorization|cookie|set-cookie)["']?\s*[:=][^\r\n]*/gi,
+      "[redacted]",
+    )
+    .replace(/\b(?:bearer|basic)\s+\S+|\b\w+:\/\/\S+/gi, "[redacted]")
+    .replace(
+      /\b[\w-]*(?:token|password|passwd|pwd|secret|key|session(?:[-_]?id)?|sid|signature|sig)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
+      "[redacted]",
+    )
+    .replace(
+      /\b(?:sk-[\w-]+|eyJ[\w-]+\.[\w-]+\.[\w-]*|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,})/g,
+      "[redacted]",
+    )
+    .replace(
+      /\b(?:hooks\.slack\.com\/services\/\S+|discord(?:app)?\.com\/api\/webhooks\/\S+|api\.telegram\.org\/bot[^\s/]+)|\/webhooks?\/[A-Za-z0-9._~-]{12,}/gi,
+      "[redacted]",
+    )
+    .replace(
+      /[?&](?:auth|pass|pat|apikey|api[-_]?key|api[-_]?subscription[-_]?key|access[-_]?(?:token|key)|client[-_]?secret|token|key|secret|sig|signature|password|passwd|pwd|session(?:[-_]?id)?|sid|code|jwt|credential|creds)=[^&\s#"')]+/gi,
+      "[redacted]",
+    )
+    .replace(
+      /(?<![0-9.])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}|(?:172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2})(?![0-9.])/g,
+      "[private-ip]",
+    )
+    .replace(/\s+/g, " ")
+    .replace(/[\\`*[\]<>]/g, "\\$&");
+}
+
+function incidentSummary(room) {
+  const { decision, audit, incident_id, scenario } = room;
+  const hosts = room.hosts ?? (room.host ? [room.host] : []);
+  const hostSummary = room.monitor
+    ? `${hosts.filter((h) => h.online).length}/${hosts.length} online`
+    : "Sandbox";
+  const checks = room.services ?? room.monitors ?? [];
+  const paused = new Set(
+    (room.monitors ?? []).filter((m) => m.paused).map(serviceKey),
+  );
+  const counts = { healthy: 0, critical: 0, unknown: 0, paused: 0 };
+  for (const check of checks) {
+    if (paused.has(serviceKey(check))) counts.paused++;
+    else if (check.status === "healthy") counts.healthy++;
+    else if (check.status === "critical") counts.critical++;
+    else counts.unknown++;
+  }
+  const gate = [decision?.tier, gateStatus(room), prismLatency(decision)]
+    .filter(Boolean)
+    .join(" · ");
+  const report = room.durable?.detective;
+  const previous =
+    report && (!incident_id || report.incident_id !== incident_id);
+  const timeline = [...audit].reverse().map((entry) => {
+    const date = new Date(entry.at ?? NaN);
+    const time = Number.isFinite(date.getTime())
+      ? date.toISOString().slice(0, 19).replace("T", " ")
+      : "Time unknown";
+    return `- ${time} · ${summaryText(entry.tier || "info")} · ${summaryText(entry.message)}`;
+  });
+  const lastResolved = room.last_resolved;
+  const incidentLabel = incident_id
+    ? incident_id
+    : lastResolved
+      ? `None (last resolved: ${[lastResolved.id, lastResolved.host_id, lastResolved.name].filter(Boolean).join(" · ")})`
+      : "None";
+  return [
+    "# Nightshift incident summary",
+    "",
+    `- **Phase** ${summaryText(phaseNames[room.phase] || room.phase)}`,
+    `- **Incident** ${summaryText(incidentLabel)}`,
+    `- **Scenario** ${summaryText(scenario || "None")}`,
+    `- **Hosts** ${hostSummary}`,
+    `- **Monitors** ${checks.length} total · ${counts.healthy} healthy · ${counts.critical} critical · ${counts.unknown} unknown · ${counts.paused} paused`,
+    `- **Safety gate** ${summaryText(gate)}`,
+    "",
+    `## Detective brief${previous ? " (previous incident)" : ""}`,
+    "",
+    summaryText(report?.brief || "No brief available."),
+    "",
+    "## Timeline (UTC)",
+    "",
+    ...(timeline.length ? timeline : ["No activity recorded."]),
+  ].join("\n");
+}
+
+function Audit({ room }) {
+  const { audit } = room;
+  const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  async function copySummary() {
+    let summary;
+    try {
+      const response = await fetch("/api/export/postmortem", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw Error("Export unavailable");
+      const data = await response.json();
+      if (typeof data?.markdown !== "string" || !data.markdown.trim())
+        throw Error("Empty export");
+      summary = data.markdown;
+    } catch {
+      summary = incidentSummary(room);
+    }
+    try {
+      await navigator.clipboard.writeText(summary);
+      setManualCopy("");
+      setCopied(true);
+    } catch {
+      setManualCopy(summary);
+    }
+  }
+
   return (
     <section className="panel audit">
       <div className="heading">
         <History />
-        Activity log <code className="ml-auto muted">{audit.length}</code>
+        Activity log <code className="muted">{audit.length}</code>
+        <button
+          type="button"
+          className="copy-summary"
+          onClick={copySummary}
+          disabled={copied}
+        >
+          {copied ? <Check /> : <Copy />}
+          <span aria-live="polite">{copied ? "Copied" : "Copy summary"}</span>
+        </button>
       </div>
+      {manualCopy && (
+        <label className="manual-copy">
+          Clipboard unavailable. Select and copy the Markdown below.
+          <textarea
+            readOnly
+            autoFocus
+            rows={5}
+            value={manualCopy}
+            onFocus={(event) => event.target.select()}
+          />
+        </label>
+      )}
       <div className="entries">
         {audit.length ? (
           audit.map((entry, i) => (
@@ -1699,9 +1871,16 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
   const transcriptRef = useRef(null),
     lastPlayed = useRef(null),
     device = useRef(false);
-  const [langChoice, setLangChoice] = useState(null);
-  const lang =
-    langChoice ?? (room?.briefing?.lang === "hinglish" ? "hinglish" : "en-IN");
+  const [langChoice, setLangChoice] = useState(savedBriefingLanguage);
+  const lang = langChoice ?? supportedLanguage(room?.briefing?.lang) ?? "en-IN";
+  function changeLanguage(next) {
+    setLangChoice(next);
+    try {
+      localStorage.setItem(briefingLangKey, next);
+    } catch {
+      // Keep the selection for this session when storage is unavailable.
+    }
+  }
   const [adding, setAdding] = useState(false);
   const addTrigger = useRef(null);
   const restoreFocus = useRef(false);
@@ -2100,7 +2279,7 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
         : DENY_WORDS.has(reply)
           ? "deny"
           : null;
-      return decision ? send(decision, "", voice) : send("say", text, voice);
+      if (decision) return send(decision, "", voice);
     }
     const briefing = text === null;
     if (voice) {
@@ -2324,17 +2503,15 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
             {busy ? "Working…" : "Briefing"}
           </button>
           <div role="group" aria-label="Briefing language">
-            {[
-              ["en-IN", "English"],
-              ["hinglish", "Hinglish"],
-            ].map(([key, label]) => (
+            {briefingLanguages.map(([key, label]) => (
               <button
                 key={key}
+                lang={key === "hinglish" ? "hi-Latn" : key}
                 aria-pressed={lang === key}
                 disabled={busy || !!room.pending}
-                onClick={() => setLangChoice(key)}
+                onClick={() => changeLanguage(key)}
               >
-                {label}
+                <span>{label}</span>
               </button>
             ))}
           </div>
@@ -2767,7 +2944,7 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
                       </div>
                       <div className="activity-col">
                         <DurableWorkflows durable={room.durable} now={now} />
-                        <Audit audit={room.audit} />
+                        <Audit room={room} />
                       </div>
                     </div>
                   )}
@@ -2855,7 +3032,7 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
                 />
                 <Gate room={room} />
 
-                <Audit audit={room.audit} />
+                <Audit room={room} />
               </aside>
             </div>
             <footer>
