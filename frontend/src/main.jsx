@@ -10,6 +10,7 @@ import {
   CircleCheck,
   Clock,
   CloudLightning,
+  Copy,
   Cpu,
   Database,
   Eye,
@@ -22,6 +23,7 @@ import {
   LogOut,
   Mic,
   MicOff,
+  Moon,
   Search,
   Plus,
   Pause,
@@ -36,6 +38,7 @@ import {
   Server,
   ShieldCheck,
   Square,
+  Sun,
   Trash2,
   Volume2,
   VolumeX,
@@ -83,6 +86,17 @@ const policyNames = {
   autonomous: "Autonomous",
   observe: "Observe",
 };
+const metricNames = {
+  cpu_percent: "CPU",
+  memory_percent: "Memory",
+  disk_percent: "Disk",
+};
+const kindNames = {
+  http: "HTTP",
+  tcp: "TCP",
+  metric: "Metric",
+  systemd: "Systemd",
+};
 const waitingForAgent = (monitor) =>
   Boolean(monitor) &&
   !monitor.online &&
@@ -108,6 +122,33 @@ function BrandMark() {
       <path d="M26 22A13 13 0 0 1 12 4a13 13 0 1 0 14 18Z" />
       <path d="M15 13h4l2-6 4 10 2-4h3" />
     </svg>
+  );
+}
+
+function savedTheme() {
+  try {
+    return localStorage.getItem("nightshift-theme") === "dark"
+      ? "dark"
+      : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function ThemeToggle({ theme, onChange }) {
+  const dark = theme === "dark";
+  const next = dark ? "light" : "dark";
+  const label = `Switch to ${next} theme`;
+  return (
+    <button
+      type="button"
+      className="theme-toggle"
+      aria-label={label}
+      title={label}
+      onClick={() => onChange(next)}
+    >
+      {dark ? <Sun /> : <Moon />}
+    </button>
   );
 }
 
@@ -222,10 +263,79 @@ function validateMonitorSpec(spec) {
   return "";
 }
 
+function resumeTime(ms) {
+  const date = new Date(ms);
+  return date.toLocaleString(undefined, {
+    ...(date.toDateString() !== new Date().toDateString() && {
+      month: "short",
+      day: "numeric",
+    }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function monitorDescription(meta, displayName, detail) {
+  const isMetric = meta.kind === "metric";
+  const label = isMetric ? metricNames[meta.target] : meta.target;
+  return [
+    kindNames[meta.kind] || meta.kind,
+    meta.interval && `${meta.interval}s`,
+    label && !displayName.toLowerCase().includes(label.toLowerCase()) && label,
+    isMetric && meta.target === "disk_percent" && meta.mount,
+    isMetric &&
+      Number.isFinite(meta.threshold) &&
+      !/[<>]=?\s*\d+(?:\.\d+)?%/.test(detail) &&
+      `Threshold ${meta.threshold}%`,
+    meta.paused &&
+      Number.isFinite(meta.unpause_at) &&
+      `Resumes ${resumeTime(meta.unpause_at)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function MetricMini({ meta, detail }) {
+  const parsedPct = Number.isFinite(meta.value)
+    ? meta.value
+    : Number(detail?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]);
+  if (!Number.isFinite(parsedPct)) return null;
+  const { threshold } = meta;
+  const tone = !Number.isFinite(threshold)
+    ? "muted"
+    : parsedPct >= threshold
+      ? "block"
+      : parsedPct >= threshold - 10
+        ? "confirm"
+        : "safe";
+  return (
+    <div
+      className={`metric-mini relative ${tone}`}
+      aria-hidden="true"
+      title={Number.isFinite(threshold) ? `Threshold ${threshold}%` : undefined}
+    >
+      <div
+        className="metric-mini-bar"
+        style={{ width: `${Math.min(100, Math.max(0, parsedPct))}%` }}
+      />
+      {Number.isFinite(threshold) && (
+        <span
+          className="absolute inset-y-0 border-l border-current"
+          style={{ left: `${threshold}%` }}
+        />
+      )}
+    </div>
+  );
+}
+
 function Health({
   services,
   monitors,
   onMonitorAction,
+  onAdd,
+  addTrigger,
+  live,
+  onChat,
   disabled,
   activeId,
   activeHostId,
@@ -237,6 +347,7 @@ function Health({
   const [pauseKey, setPauseKey] = useState(null);
   const pauseTrigger = useRef(null);
   const [filter, setFilter] = useState("All");
+  const [query, setQuery] = useState("");
   const list = services || [];
   const dynamicById = Object.fromEntries(
     (monitors || []).map((m) => [serviceKey(m), m]),
@@ -254,7 +365,8 @@ function Health({
       pauseTrigger.current = null;
     }
   }, [pauseKey, activeId, pauseMeta, disabled]);
-  const large = list.length > 8;
+  const large = onMonitorAction && list.length > 8;
+  const search = large ? query.trim().toLowerCase() : "";
   const rank = (s) =>
     dynamicById[serviceKey(s)]?.paused
       ? 2
@@ -263,15 +375,37 @@ function Health({
         : s.status === "unknown"
           ? 1
           : 3;
-  const visible = large
-    ? list
-        .filter(
-          (s) => filter === "All" || rank(s) === (filter === "Paused" ? 2 : 0),
-        )
-        .sort((a, b) => rank(a) - rank(b))
-    : list;
   const enabled = list.filter((s) => !dynamicById[serviceKey(s)]?.paused);
   const healthy = enabled.filter((s) => s.status === "healthy").length;
+  const counts = {
+    All: list.length,
+    Issues: enabled.filter((s) => rank(s) < 2).length,
+    Paused: list.length - enabled.length,
+  };
+  const visible = onMonitorAction
+    ? list
+        .filter((s) => {
+          if (filter === "Paused" && rank(s) !== 2) return false;
+          if (filter === "Issues" && rank(s) >= 2) return false;
+          if (!search) return true;
+          const meta = dynamicById[serviceKey(s)];
+          return [
+            s.name,
+            s.host_id,
+            meta?.name,
+            meta?.target,
+            meta?.mount,
+            meta?.kind,
+            metricNames[meta?.target],
+            !meta && s.id === "worker" && "HTTP base probe",
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase()
+            .includes(search);
+        })
+        .sort((a, b) => rank(a) - rank(b))
+    : list;
   const tone = !enabled.length
     ? ""
     : healthy === enabled.length
@@ -280,7 +414,11 @@ function Health({
         ? "block"
         : "confirm";
   const kindIcon = (s, meta) => {
-    if (meta?.kind === "http") return Globe;
+    if (
+      meta?.kind === "http" ||
+      (onMonitorAction && !meta && s.id === "worker")
+    )
+      return Globe;
     if (meta?.kind === "tcp") return Plug;
     if (meta?.kind === "metric")
       return meta.target === "disk_percent" ? HardDrive : Cpu;
@@ -303,133 +441,176 @@ function Health({
                 : `${healthy}/${enabled.length} healthy`}
         </span>
       </div>
-      {large && (
-        <div className="filters" role="group" aria-label="Filter monitors">
-          {["All", "Failing", "Paused"].map((label) => (
+      {onMonitorAction && (
+        <>
+          <div className="monitors-bar">
+            <div className="filters" role="group" aria-label="Filter monitors">
+              {Object.entries(counts).map(([label, count]) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={filter === label}
+                  onClick={() => setFilter(label)}
+                >
+                  {label} ({count})
+                </button>
+              ))}
+            </div>
+            {large && (
+              <input
+                type="search"
+                className="monitor-search"
+                aria-label="Search monitors"
+                placeholder="Search monitors…"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            )}
             <button
               type="button"
-              key={label}
-              aria-pressed={filter === label}
-              onClick={() => setFilter(label)}
+              ref={addTrigger}
+              className="primary add ml-auto"
+              disabled={disabled}
+              onClick={onAdd}
             >
-              {label}
+              <Plus />
+              Add monitor
             </button>
-          ))}
-        </div>
+          </div>
+          {!live && (
+            <p className="muted note">
+              Live checks require an API key on the controller.
+            </p>
+          )}
+          {!list.length ? (
+            <div className="empty-monitors">
+              <p className="muted note">
+                Add a monitor here or ask Nightshift in Chat.
+              </p>
+              <button type="button" onClick={onChat}>
+                <MessageCircle />
+                Go to Chat
+              </button>
+            </div>
+          ) : (
+            !visible.length && (
+              <div className="empty-monitors">
+                <p className="muted note" role="status">
+                  {search
+                    ? `No monitors match “${query.trim()}”.`
+                    : filter === "Paused"
+                      ? "No monitors are paused."
+                      : "No monitors have issues."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter("All");
+                    setQuery("");
+                  }}
+                >
+                  Clear filter
+                </button>
+              </div>
+            )
+          )}
+        </>
       )}
-      <div
-        className={
-          "services" + (onMonitorAction || list.length === 1 ? " single" : "")
-        }
-      >
-        {large && !visible.length && (
-          <div className="empty">No matching monitors</div>
-        )}
-        {visible.map((s) => {
-          const rowKey = serviceKey(s);
-          const meta = dynamicById[rowKey];
-          const Icon = kindIcon(s, meta);
-          const locked = s.id === activeId;
-          const displayName = s.name || meta?.name || s.id;
-          const hostPrefix =
-            s.host_id &&
-            s.host_id !== "default" &&
-            !displayName.startsWith(`${s.host_id} · `)
-              ? `${s.host_id} · `
-              : "";
-          const actionLabel = fleet
-            ? `${meta?.name || displayName}${scope}`
-            : `${hostPrefix}${displayName}`;
-          return (
-            <div
-              key={rowKey}
-              className={"service " + (meta?.paused ? "paused" : s.status)}
-              title={
-                meta
-                  ? `${meta.kind}: ${meta.target} (${meta.interval}s)`
-                  : s.detail
-              }
-            >
-              <span className="service-icon">
-                <Icon />
-              </span>
-              <div className="service-meta">
-                <strong>{displayName}</strong>
-                {locked && (
-                  <span className="tiny confirm">
-                    {fleet && activeHostId && activeHostId !== s.host_id
-                      ? "Locked by incident on " + activeHostId
-                      : "Active incident"}
-                  </span>
-                )}
-                <small>
-                  <b className="dot" aria-hidden="true" />
-                  {onMonitorAction && s.detail && !meta?.paused && (
-                    <span className="sr-only">{s.status} · </span>
+      {visible.length > 0 && (
+        <div className={"services" + (visible.length === 1 ? " single" : "")}>
+          {visible.map((s) => {
+            const rowKey = serviceKey(s);
+            const meta = dynamicById[rowKey];
+            const Icon = kindIcon(s, meta);
+            const locked = s.id === activeId;
+            const displayName = s.name || meta?.name || s.id;
+            const description =
+              meta && monitorDescription(meta, displayName, s.detail);
+            const hostPrefix =
+              s.host_id &&
+              s.host_id !== "default" &&
+              !displayName.startsWith(`${s.host_id} · `)
+                ? `${s.host_id} · `
+                : "";
+            const actionLabel = fleet
+              ? `${meta?.name || displayName}${scope}`
+              : `${hostPrefix}${displayName}`;
+            return (
+              <div
+                key={rowKey}
+                className={"service " + (meta?.paused ? "paused" : s.status)}
+                title={description || s.detail}
+              >
+                <span className="service-icon">
+                  <Icon />
+                </span>
+                <div className="service-meta">
+                  <strong>{displayName}</strong>
+                  {onMonitorAction && !meta && s.id === "worker" && (
+                    <span className="base-badge">Base probe</span>
                   )}
-                  {meta?.paused
-                    ? s.detail?.startsWith("Snoozed")
-                      ? s.detail
-                      : "Paused"
-                    : (onMonitorAction && s.detail) || statusLabel(s)}
-                </small>
-                {meta && (
-                  <code className="target">
-                    {[
-                      meta.kind?.toUpperCase(),
-                      meta.interval && `${meta.interval}s`,
-                      meta.target !== displayName && meta.target,
-                      meta.kind === "metric" &&
-                        Number.isFinite(meta.threshold) &&
-                        `Threshold ${meta.threshold}%`,
-                      meta.kind === "metric" &&
-                        meta.mount &&
-                        `Mount ${meta.mount}`,
-                      meta.paused &&
-                        Number.isFinite(meta.unpause_at) &&
-                        `Resumes ${new Date(meta.unpause_at).toLocaleString()}`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </code>
+                  {locked && (
+                    <span className="tiny confirm">
+                      {fleet && activeHostId && activeHostId !== s.host_id
+                        ? "Locked by incident on " + activeHostId
+                        : "Active incident"}
+                    </span>
+                  )}
+                  <small>
+                    <b className="dot" aria-hidden="true" />
+                    {onMonitorAction && s.detail && !meta?.paused && (
+                      <span className="sr-only">{s.status} · </span>
+                    )}
+                    {meta?.paused
+                      ? s.detail?.startsWith("Snoozed")
+                        ? s.detail
+                        : "Paused"
+                      : (onMonitorAction && s.detail) || statusLabel(s)}
+                  </small>
+                  {description && <code className="target">{description}</code>}
+                  {meta?.kind === "metric" && !meta.paused && (
+                    <MetricMini meta={meta} detail={s.detail} />
+                  )}
+                </div>
+                {meta && onMonitorAction && (
+                  <div className="service-actions ml-auto">
+                    {fleet && <span className="scope">All hosts</span>}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={disabled || locked}
+                      title={meta.paused ? "Resume" : "Pause or snooze"}
+                      aria-label={
+                        meta.paused
+                          ? `Resume ${actionLabel}`
+                          : `Pause or snooze ${actionLabel}`
+                      }
+                      onClick={(event) => {
+                        if (meta.paused)
+                          return onMonitorAction(meta.id, "resume");
+                        pauseTrigger.current = event.currentTarget;
+                        setPauseKey(rowKey);
+                      }}
+                    >
+                      {meta.paused ? <Play /> : <Pause />}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn remove"
+                      title="Request removal (requires confirmation)"
+                      disabled={disabled || locked}
+                      aria-label={`Remove ${actionLabel}`}
+                      onClick={() => onMonitorAction(meta.id, "remove")}
+                    >
+                      <Trash2 />
+                    </button>
+                  </div>
                 )}
               </div>
-              {meta && onMonitorAction && (
-                <div className="service-actions ml-auto">
-                  {fleet && <span className="scope">All hosts</span>}
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    disabled={disabled || locked}
-                    aria-label={
-                      meta.paused
-                        ? `Resume ${actionLabel}`
-                        : `Pause or snooze ${actionLabel}`
-                    }
-                    onClick={(event) => {
-                      if (meta.paused)
-                        return onMonitorAction(meta.id, "resume");
-                      pauseTrigger.current = event.currentTarget;
-                      setPauseKey(rowKey);
-                    }}
-                  >
-                    {meta.paused ? <Play /> : <Pause />}
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn remove"
-                    disabled={disabled || locked}
-                    aria-label={`Remove ${actionLabel}`}
-                    onClick={() => onMonitorAction(meta.id, "remove")}
-                  >
-                    <Trash2 />
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
       {pauseMeta && pauseMeta.id !== activeId && !pauseMeta.paused && (
         <Sheet
           title={"Pause or snooze " + pauseMeta.name + scope}
@@ -475,6 +656,98 @@ function Health({
 function metric(value, digits = 1, unit = "%") {
   return Number.isFinite(value) ? value.toFixed(digits) + unit : "—";
 }
+function HostCard({ stats, id, online }) {
+  const available = stats.metrics_available !== false && stats.cpu_pct != null;
+  return (
+    <section className={"panel" + (!online ? " offline-host" : "")}>
+      <div className="heading">
+        <Server />
+        {id}
+        <span className={"ml-auto connection " + (online ? "safe" : "block")}>
+          <b className="dot" aria-hidden="true" />
+          {online ? "Online" : "Offline"}
+        </span>
+      </div>
+      {!online && (
+        <p className="note host-meta confirm">
+          {Number.isFinite(stats.last_seen_ms)
+            ? `Last seen ${clock(stats.last_seen_ms)}`
+            : "Heartbeat lost"}
+          {available ? " · Last known metrics" : ""}
+        </p>
+      )}
+      {!available ? (
+        <p className="note muted">
+          {online ? "Waiting for host metrics…" : "No host metrics available."}
+        </p>
+      ) : (
+        <>
+          <div className="bars host-summary-grid">
+            {[
+              ["CPU", stats.cpu_pct],
+              ["Memory", stats.mem_pct],
+              ["Disk", stats.disk_pct],
+            ].map(([label, value]) => (
+              <div
+                key={label}
+                className={
+                  value >= 90 ? "block" : value >= 75 ? "confirm" : "muted"
+                }
+              >
+                <div className="flex justify-between items-center">
+                  {label}
+                  <code>{metric(value)}</code>
+                </div>
+                {Number.isFinite(value) && (
+                  <div className="track">
+                    <div style={{ width: value + "%" }} />
+                  </div>
+                )}
+                {label === "Memory" &&
+                  Number.isFinite(stats.mem_gb) &&
+                  Number.isFinite(stats.total_gb) && (
+                    <small className="muted">
+                      {metric(stats.mem_gb, 1, "")} /{" "}
+                      {metric(stats.total_gb, 1, " GB")}
+                    </small>
+                  )}
+              </div>
+            ))}
+            <div className="muted">
+              <div className="flex justify-between items-center">
+                Load
+                <code>
+                  {metric(stats.load_1, 2, "")} / {metric(stats.load_5, 2, "")}
+                </code>
+              </div>
+              <small>1m / 5m</small>
+            </div>
+          </div>
+          {[
+            ["CPU", stats.top_cpu],
+            ["Memory", stats.top_mem],
+          ].map(
+            ([label, list]) =>
+              list?.length > 0 && (
+                <div className="processes" key={label}>
+                  Top {label}
+                  {list.slice(0, 3).map((p, index) => (
+                    <code key={index}>
+                      {p.name}{" "}
+                      {label === "CPU"
+                        ? metric(p.cpu)
+                        : metric(p.mem_mb, 0, " MB")}
+                    </code>
+                  ))}
+                </div>
+              ),
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function MonitorOverview({ monitor, hosts }) {
   const waiting = waitingForAgent(monitor);
   return (
@@ -489,7 +762,14 @@ function MonitorOverview({ monitor, hosts }) {
             : monitor.online
               ? "Agent connected"
               : "Agent disconnected"}
-          <span className="muted">{policyNames[monitor.policy]}</span>
+          <small className="muted">
+            {hosts.length} {hosts.length === 1 ? "host" : "hosts"}
+          </small>
+          {monitor.policy && (
+            <span className="muted rounded-full bg-[var(--control)] px-2 py-0.5">
+              {policyNames[monitor.policy]}
+            </span>
+          )}
         </div>
         {monitor.managed && (
           <p>
@@ -498,112 +778,21 @@ function MonitorOverview({ monitor, hosts }) {
           </p>
         )}
       </div>
-      <div className="fleet">
-        {hosts.map((stats, i) => {
-          const available = stats.metrics_available !== false;
-          const online = stats.online ?? monitor.online;
-          const id = stats.id || "Host " + (i + 1);
-          return (
-            <section
-              className={"panel" + (!online ? " offline-host" : "")}
-              key={id}
-            >
-              <div className="heading">
-                <Server />
-                {id}
-                <span
-                  className={
-                    "ml-auto connection " + (online ? "safe" : "block")
-                  }
-                >
-                  <b className="dot" aria-hidden="true" />
-                  {online ? "Online" : "Offline"}
-                </span>
-              </div>
-              {!online && (
-                <p className="note host-meta confirm">
-                  {Number.isFinite(stats.last_seen_ms)
-                    ? `Last seen ${clock(stats.last_seen_ms)}`
-                    : "Offline"}
-                  {available ? " · Last known" : ""}
-                </p>
-              )}
-              {available && stats.cpu_pct == null ? (
-                <p className="note muted">Waiting for metrics</p>
-              ) : (
-                <>
-                  <div className="bars">
-                    {[
-                      ["CPU", stats.cpu_pct],
-                      ["RAM", stats.mem_pct],
-                      ["Disk", stats.disk_pct],
-                    ].map(([label, raw]) => {
-                      const value =
-                        available && Number.isFinite(raw) ? raw : null;
-                      return (
-                        <div
-                          key={label}
-                          className={
-                            value >= 90
-                              ? "block"
-                              : value >= 75
-                                ? "confirm"
-                                : "muted"
-                          }
-                        >
-                          <div className="flex justify-between items-center">
-                            {label}
-                            <code>{metric(value)}</code>
-                          </div>
-                          {value !== null && (
-                            <div className="track">
-                              <div style={{ width: value + "%" }} />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {available && (
-                    <p className="muted note">
-                      {Number.isFinite(stats.mem_gb) &&
-                        Number.isFinite(stats.total_gb) && (
-                          <>
-                            RAM {metric(stats.mem_gb, 1, "")} /{" "}
-                            {metric(stats.total_gb, 1, " GiB")}
-                            {" · "}
-                          </>
-                        )}
-                      Load average · 1m {metric(stats.load_1, 2, "")} · 5m{" "}
-                      {metric(stats.load_5, 2, "")}
-                    </p>
-                  )}
-                  {[
-                    ["CPU", stats.top_cpu],
-                    ["RAM", stats.top_mem],
-                  ].map(
-                    ([label, list]) =>
-                      available &&
-                      list?.length > 0 && (
-                        <div className="processes" key={label}>
-                          Top {label}
-                          {list.slice(0, 3).map((p, index) => (
-                            <code key={index}>
-                              {p.name}{" "}
-                              {label === "CPU"
-                                ? metric(p.cpu, 0)
-                                : metric(p.mem_mb, 0, " MiB")}
-                            </code>
-                          ))}
-                        </div>
-                      ),
-                  )}
-                </>
-              )}
-            </section>
-          );
-        })}
-      </div>
+      {hosts.length > 0 && (
+        <div className="fleet">
+          {hosts.map((stats, i) => {
+            const id = stats.id || "Host " + (i + 1);
+            return (
+              <HostCard
+                key={id}
+                id={id}
+                stats={stats}
+                online={stats.online ?? monitor.online}
+              />
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
@@ -659,8 +848,11 @@ function AddMonitor({ close, disabled, busy, submit, onError }) {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const nameInput = useRef(null);
   const mountedRef = useRef(true);
   useEffect(() => {
+    // React's initial autoFocus runs before the dialog is open.
+    nameInput.current?.focus();
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -707,6 +899,8 @@ function AddMonitor({ close, disabled, busy, submit, onError }) {
         <label>
           Name
           <input
+            ref={nameInput}
+            autoFocus
             name="name"
             required
             maxLength={48}
@@ -725,11 +919,7 @@ function AddMonitor({ close, disabled, busy, submit, onError }) {
           >
             {["http", "tcp", "metric", "systemd"].map((k) => (
               <option key={k} value={k}>
-                {k === "metric"
-                  ? "Host metric"
-                  : k === "systemd"
-                    ? k
-                    : k.toUpperCase()}
+                {k === "metric" ? "Host metric" : kindNames[k]}
               </option>
             ))}
           </select>
@@ -743,9 +933,11 @@ function AddMonitor({ close, disabled, busy, submit, onError }) {
                 value={metric}
                 onChange={(e) => setMetric(e.target.value)}
               >
-                <option value="cpu_percent">CPU</option>
-                <option value="memory_percent">RAM</option>
-                <option value="disk_percent">Disk</option>
+                {Object.entries(metricNames).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </label>
             {disk && (
@@ -1059,7 +1251,7 @@ function DurableWorkflows({ durable, now }) {
           })}
         </div>
       ) : (
-        <p className="muted note">No active timers.</p>
+        <p className="muted note">No workflows in progress.</p>
       )}
     </section>
   );
@@ -1070,10 +1262,7 @@ function Audit({ audit }) {
     <section className="panel audit">
       <div className="heading">
         <History />
-        Activity log{" "}
-        <code className="ml-auto muted">
-          {String(audit.length).padStart(2, "0")}
-        </code>
+        Activity log <code className="ml-auto muted">{audit.length}</code>
       </div>
       <div className="entries">
         {audit.length ? (
@@ -1089,7 +1278,7 @@ function Audit({ audit }) {
             </div>
           ))
         ) : (
-          <div className="empty">No activity yet</div>
+          <div className="empty">Incidents and actions will appear here.</div>
         )}
       </div>
     </section>
@@ -1226,6 +1415,25 @@ function SignIn({ message, onSignedIn }) {
 }
 
 function App() {
+  const [theme, setTheme] = useState(savedTheme);
+  useLayoutEffect(() => {
+    const dark = theme === "dark";
+    if (dark) document.documentElement.dataset.theme = "dark";
+    else delete document.documentElement.dataset.theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", dark ? "#12100e" : "#f4efe6");
+  }, [theme]);
+
+  function changeTheme(next) {
+    setTheme(next);
+    try {
+      localStorage.setItem("nightshift-theme", next);
+    } catch {
+      // The in-memory preference still applies when storage is unavailable.
+    }
+  }
+
   const [session, setSession] = useState(null);
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState("session");
@@ -1259,6 +1467,8 @@ function App() {
   if (session?.authenticated) {
     return (
       <Console
+        theme={theme}
+        onThemeChange={changeTheme}
         onSignOut={
           session.auth_required || session.via_cookie
             ? () => check("logout")
@@ -1322,7 +1532,32 @@ function StaleAge({ since }) {
   );
 }
 
-function Console({ onExpired, onSignOut }) {
+function CopyReply({ text }) {
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(""), 2500);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback("Copied");
+    } catch {
+      setFeedback("Select the text to copy");
+    }
+  }
+
+  return (
+    <button type="button" className="replay" onClick={copy} title="Copy reply">
+      {feedback === "Copied" ? <Check /> : <Copy />}
+      <span aria-live="polite">{feedback || "Copy"}</span>
+    </button>
+  );
+}
+
+function Console({ onExpired, onSignOut, theme, onThemeChange }) {
   const latestSeqRef = useRef(0);
   const serverEpochRef = useRef(null);
   const retiredEpochsRef = useRef(new Set());
@@ -2081,6 +2316,7 @@ function Console({ onExpired, onSignOut }) {
       {liveMode && phase === "standby" && (
         <div className="briefing">
           <button
+            title="Get a spoken status briefing"
             disabled={disabled || !!room.pending}
             onClick={() => sendMonitorPrompt(null, true)}
           >
@@ -2144,6 +2380,7 @@ function Console({ onExpired, onSignOut }) {
           <div
             className={line.speaker === "You" ? "line mine" : "line"}
             key={line.id}
+            style={liveMode ? { maxWidth: "min(85%, 68ch)" } : undefined}
           >
             <span aria-live="polite">
               {liveMode ? (
@@ -2153,38 +2390,43 @@ function Console({ onExpired, onSignOut }) {
               )}
               {line.text}
             </span>
-            {(!liveMode || room.live) && line.speaker === "Nightshift" && (
-              <button
-                type="button"
-                aria-label={
-                  speech?.id === line.id ? "Stop audio" : "Listen to reply"
-                }
-                disabled={
-                  speech?.id !== line.id &&
-                  (callClip.loading ||
-                    standbyClip.loading ||
-                    callClip.recording ||
-                    standbyClip.recording)
-                }
-                className="replay"
-                onClick={() => {
-                  if (speech?.id === line.id) return silence();
-                  enableSound();
-                  setAudio(true);
-                  lastPlayed.current = line.id;
-                  playLine(line);
-                }}
-              >
-                {speech?.id === line.id ? (
-                  <>
-                    <Square /> Stop
-                  </>
-                ) : (
-                  <>
-                    <Volume2 /> Listen
-                  </>
+            {line.speaker === "Nightshift" && (
+              <div className="line-actions flex flex-wrap items-center">
+                {(!liveMode || room.live) && (
+                  <button
+                    type="button"
+                    aria-label={
+                      speech?.id === line.id ? "Stop audio" : "Listen to reply"
+                    }
+                    disabled={
+                      speech?.id !== line.id &&
+                      (callClip.loading ||
+                        standbyClip.loading ||
+                        callClip.recording ||
+                        standbyClip.recording)
+                    }
+                    className="replay"
+                    onClick={() => {
+                      if (speech?.id === line.id) return silence();
+                      enableSound();
+                      setAudio(true);
+                      lastPlayed.current = line.id;
+                      playLine(line);
+                    }}
+                  >
+                    {speech?.id === line.id ? (
+                      <>
+                        <Square /> Stop
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 /> Listen
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+                <CopyReply text={line.text} />
+              </div>
             )}
           </div>
         ))}
@@ -2283,6 +2525,9 @@ function Console({ onExpired, onSignOut }) {
               aria-label={
                 clip.recording ? "Send voice message" : "Record voice message"
               }
+              title={
+                clip.recording ? "Send voice message" : "Record voice message"
+              }
               onClick={clip.toggle}
             >
               {clip.recording ? <Square /> : <Mic />}
@@ -2321,6 +2566,7 @@ function Console({ onExpired, onSignOut }) {
           />
           <button
             aria-label={busy ? "Working…" : "Send"}
+            title="Send message"
             className="send"
             disabled={disabled || !input.trim()}
           >
@@ -2332,6 +2578,7 @@ function Console({ onExpired, onSignOut }) {
               className="end"
               disabled={!online || busy}
               aria-label="End call"
+              title="End call"
               onClick={() => {
                 clip.stop();
                 silence();
@@ -2379,6 +2626,7 @@ function Console({ onExpired, onSignOut }) {
             )}
           </div>
           {liveMode && sound}
+          <ThemeToggle theme={theme} onChange={onThemeChange} />
           {onSignOut && (
             <button
               className="sign-out"
@@ -2477,22 +2725,6 @@ function Console({ onExpired, onSignOut }) {
                         monitor={monitor}
                         hosts={room.hosts ?? (room.host ? [room.host] : [])}
                       />
-                      <button
-                        ref={addTrigger}
-                        className="primary add ml-auto"
-                        disabled={
-                          disabled || !room.live || !!room.pending || ringing
-                        }
-                        onClick={() => setAdding(true)}
-                      >
-                        <Plus />
-                        Add monitor
-                      </button>
-                      {!room.live && (
-                        <p className="muted note">
-                          Requires SARVAM_API_KEY on controller
-                        </p>
-                      )}
                       {adding && (
                         <AddMonitor
                           busy={busy}
@@ -2509,6 +2741,10 @@ function Console({ onExpired, onSignOut }) {
                         services={room.services}
                         monitors={room.monitors}
                         onMonitorAction={monitorAction}
+                        onAdd={() => setAdding(true)}
+                        addTrigger={addTrigger}
+                        live={room.live}
+                        onChat={() => setTab("Chat")}
                         activeId={monitor.active_monitor_id}
                         activeHostId={room.incident_host_id}
                         fleet={fleet}
@@ -2519,28 +2755,21 @@ function Console({ onExpired, onSignOut }) {
                           disabled || !room.live || !!room.pending || ringing
                         }
                       />
-                      {!room.services.length && (
-                        <div className="empty-monitors">
-                          <p className="muted note">
-                            Add a monitor here or ask Nightshift in Chat.
-                          </p>
-                          <button type="button" onClick={() => setTab("Chat")}>
-                            <MessageCircle />
-                            Go to Chat
-                          </button>
-                        </div>
-                      )}
                     </>
                   ) : (
-                    <>
-                      <Gate room={room} />
-                      <Detective
-                        incidentId={room.incident_id}
-                        report={room.durable?.detective}
-                      />
-                      <DurableWorkflows durable={room.durable} now={now} />
-                      <Audit audit={room.audit} />
-                    </>
+                    <div className="activity-grid">
+                      <div className="activity-col">
+                        <Gate room={room} />
+                        <Detective
+                          incidentId={room.incident_id}
+                          report={room.durable?.detective}
+                        />
+                      </div>
+                      <div className="activity-col">
+                        <DurableWorkflows durable={room.durable} now={now} />
+                        <Audit audit={room.audit} />
+                      </div>
+                    </div>
                   )}
                 </div>
               </>
@@ -2554,7 +2783,7 @@ function Console({ onExpired, onSignOut }) {
               <div>
                 <h1>On-call console</h1>
                 <p className="muted">
-                  Trigger an incident to test the response.
+                  Choose a simulated incident to practice handling a call.
                 </p>
               </div>
               <div className="scenarios">

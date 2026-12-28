@@ -1,21 +1,38 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --frame: #09090b;
-  --canvas: #0d0d0f;
-  --panel: #121215;
-  --control: #18181b;
-  --raised: #18181b;
-  --active: #222226;
-  --line: rgba(255, 255, 255, 0.08);
-  --edge: rgba(255, 255, 255, 0.16);
-  --ink: #f4f4f5;
-  --muted: #a1a1aa;
-  --faint: #71717a;
-  --safe: #22c55e;
-  --confirm: #f59e0b;
-  --block: #ef4444;
+  color-scheme: light;
+  --frame: #f4efe6;
+  --canvas: #f8f4ed;
+  --panel: #fcfaf6;
+  --control: #efe8dc;
+  --raised: #e8dfd1;
+  --active: #dfd1bd;
+  --btn: #d6c1a6;
+  --btn-hover: #ccb393;
+  --btn-active: #c2a683;
+  --btn-disabled: #ece3d4;
+  --btn-edge: rgba(79, 59, 40, 0.24);
+  --line: rgba(47, 38, 30, 0.14);
+  --edge: rgba(47, 38, 30, 0.24);
+  --ink: #2f261e;
+  --title: #4f3b28;
+  --muted: #655443;
+  --faint: #8a7763;
+  --accent-ink: #342619;
+  --accent-soft: #8c6d4e;
+  --focus: #6e543b;
+  --safe: #255a3e;
+  --safe-tint: #3b825b;
+  --confirm: #7a4b10;
+  --confirm-tint: #b8741e;
+  --confirm-fill: #e0b370;
+  --confirm-hover: #d6a359;
+  --confirm-active: #c99449;
+  --block: #942e22;
+  --block-tint: #b54033;
+  --scroll-thumb: rgba(94, 70, 44, 0.28);
+  --backdrop: rgb(47 38 30 / 34%);
   --mono: "IBM Plex Mono", monospace;
   --gap: 16px;
   font:
@@ -23,10 +40,64 @@
     system-ui,
     sans-serif;
   color: var(--ink);
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --frame: #12100e;
+  --canvas: #161411;
+  --panel: #191613;
+  --control: #231f1b;
+  --raised: #302a24;
+  --active: #3b3229;
+  --btn: #d8c5ad;
+  --btn-hover: #e5d4bd;
+  --btn-active: #c9b397;
+  --btn-disabled: #302a24;
+  --btn-edge: rgba(216, 197, 173, 0.35);
+  --line: rgba(231, 211, 186, 0.14);
+  --edge: rgba(231, 211, 186, 0.26);
+  --ink: #ece6dc;
+  --title: #e4d1b8;
+  --muted: #a89d8f;
+  --faint: #98846d;
+  --accent-ink: #1b1611;
+  --accent-soft: #c8a77f;
+  --focus: #d8c5ad;
+  --safe: #93c9a5;
+  --safe-tint: #72ac86;
+  --confirm: #efc37b;
+  --confirm-tint: #d7a255;
+  --confirm-fill: #63401b;
+  --confirm-hover: #714b20;
+  --confirm-active: #573614;
+  --block: #f29786;
+  --block-tint: #dc7967;
+  --scroll-thumb: rgba(216, 197, 173, 0.32);
+  --backdrop: rgb(18 16 14 / 72%);
+}
+html,
+body {
+  margin: 0;
   background: var(--frame);
-  scrollbar-color: var(--faint) transparent;
+}
+html:has(.shell:not(.console)) {
   scroll-padding-top: 88px;
 }
+html:has(.console),
+body:has(.console) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+h1,
+h2,
+.brand,
+.heading,
+.service strong {
+  color: var(--title);
+}
+
 .durable-list {
   display: grid;
   gap: 8px;
@@ -76,8 +147,8 @@
   margin: 0 0 10px;
   padding: 7px 12px;
   border-radius: 7px;
-  border: 1px solid rgb(239 68 68 / 28%);
-  background: rgb(239 68 68 / 10%);
+  border: 1px solid color-mix(in srgb, var(--block) 28%, transparent);
+  background: color-mix(in srgb, var(--block) 10%, transparent);
   color: var(--block);
   font-size: 12px;
 }
@@ -85,9 +156,6 @@
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-}
-body {
-  margin: 0;
 }
 .shell {
   background: var(--frame);
@@ -142,10 +210,9 @@ button:disabled {
   cursor: default;
   opacity: 0.52;
 }
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--ink);
+:is(button, input, select, textarea, a, [tabindex]):focus-visible,
+.console .conversation form:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 svg {
@@ -162,6 +229,22 @@ code,
 footer {
   font: 400 12px/1.5 var(--mono);
   letter-spacing: 0;
+}
+code,
+time,
+.tiny,
+.connection,
+.service small,
+.filters,
+.bars,
+.host-meta,
+.host-summary-grid,
+.durable-meta small,
+.overview,
+.approval,
+.entry,
+.audit .heading {
+  font-variant-numeric: tabular-nums;
 }
 .muted,
 .entry code,
@@ -205,9 +288,11 @@ header {
 }
 .toolbar,
 main {
+  --gutter: 36px;
   max-width: 1224px;
   margin: auto;
-  padding-inline: 36px;
+  padding-left: max(var(--gutter), env(safe-area-inset-left));
+  padding-right: max(var(--gutter), env(safe-area-inset-right));
 }
 .toolbar {
   min-height: 68px;
@@ -282,16 +367,16 @@ h1 {
 .scenarios code {
   color: var(--muted);
   font-size: 11px;
-  background: rgb(0 0 0 / 24%);
+  background: var(--frame);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 1px 5px;
 }
 .scenarios .selected {
   opacity: 1;
-  border-color: rgb(239 68 68 / 25%);
+  border-color: color-mix(in srgb, var(--block) 25%, transparent);
   color: var(--block);
-  background: rgb(239 68 68 / 8%);
+  background: color-mix(in srgb, var(--block) 8%, transparent);
 }
 .scenarios .selected :is(svg, code) {
   color: inherit;
@@ -380,8 +465,13 @@ aside {
   height: 5px;
 }
 .service.critical {
-  border-color: rgb(239 68 68 / 20%);
-  background: rgb(239 68 68 / 5%);
+  border-color: color-mix(in srgb, var(--block) 20%, transparent);
+  background: color-mix(in srgb, var(--block) 5%, transparent);
+}
+.console .target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .target {
   display: block;
@@ -461,18 +551,40 @@ aside {
   font-size: 12.5px;
   font-weight: 540;
 }
-.track {
-  background: var(--active);
+.track,
+.metric-mini {
+  background: var(--raised);
   height: 5px;
-  border-radius: 7px;
+  border-radius: 999px;
   margin-top: 9px;
   overflow: hidden;
 }
-.track > div {
+.metric-mini {
+  height: 4px;
+  background: var(--active);
+  margin-top: 7px;
+}
+.track > div,
+.metric-mini-bar {
+  display: block;
   height: 100%;
   border-radius: inherit;
-  background: currentColor;
+  background: var(--accent-soft);
   transition: width 0.3s;
+}
+.safe > .track > div {
+  background: var(--safe-tint);
+}
+.confirm > .track > div,
+.metric-mini.confirm .metric-mini-bar,
+.metric-mini-bar.confirm {
+  background: var(--confirm-tint);
+}
+.block > .track > div,
+.metric-mini.block .metric-mini-bar,
+.metric-mini-bar.block,
+.critical .metric-mini-bar {
+  background: var(--block-tint);
 }
 .note,
 .empty,
@@ -483,9 +595,9 @@ aside > .approval {
   order: -1;
 }
 .approval {
-  background: rgb(245 158 11 / 5%);
+  background: color-mix(in srgb, var(--confirm) 5%, transparent);
   color: var(--confirm);
-  border: 1px solid rgb(245 158 11 / 18%);
+  border: 1px solid color-mix(in srgb, var(--confirm) 18%, transparent);
   border-radius: 7px;
   padding: 12px;
   flex-wrap: wrap;
@@ -499,16 +611,16 @@ aside > .approval {
   gap: 6px;
 }
 .approval .approve {
-  background: var(--confirm);
-  color: var(--frame);
-  border-color: transparent;
+  background: var(--confirm-fill);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--confirm) 28%, transparent);
   font-weight: 620;
 }
 .approval .approve:enabled:hover {
-  background: #fbbf24;
+  background: var(--confirm-hover);
 }
 .approval .approve:enabled:active {
-  background: #f59e0b;
+  background: var(--confirm-active);
 }
 .approval code.block {
   font-weight: 600;
@@ -608,27 +720,32 @@ h2 {
 .end,
 .recording,
 .error {
-  background: rgb(239 68 68 / 6%);
+  background: color-mix(in srgb, var(--block) 6%, transparent);
   color: var(--block);
   border-color: var(--line);
 }
 .answer,
 .voice-mode .listening {
-  background: rgb(34 197 94 / 7%);
+  background: color-mix(in srgb, var(--safe) 7%, transparent);
   color: var(--safe);
 }
-.primary,
-.send:enabled,
-.recording-strip .send-clip {
-  background: var(--ink);
-  color: var(--frame);
+button:is(.primary, .send, .send-clip) {
+  background: var(--btn);
+  color: var(--accent-ink);
+  border-color: var(--btn-edge);
   font-weight: 620;
 }
-:is(.primary, .send, .send-clip):enabled:hover {
-  background: #e4e4e7;
+button:is(.primary, .send, .send-clip):enabled:hover {
+  background: var(--btn-hover);
 }
-:is(.primary, .send, .send-clip):enabled:active {
-  background: #d4d4d8;
+button:is(.primary, .send, .send-clip):enabled:active {
+  background: var(--btn-active);
+}
+button:is(.primary, .send, .send-clip):disabled {
+  background: var(--btn-disabled);
+  color: var(--muted);
+  border-color: var(--line);
+  opacity: 1;
 }
 .active .hero {
   padding: 10px 0 20px;
@@ -742,7 +859,7 @@ footer {
   width: 100%;
   padding: 10px 12px 10px 14px;
   border-radius: 7px;
-  border: 1px solid rgb(239 68 68 / 35%);
+  border: 1px solid color-mix(in srgb, var(--block) 35%, transparent);
   overflow-wrap: anywhere;
   font-size: 13px;
 }
@@ -755,10 +872,10 @@ footer {
   flex-shrink: 0;
 }
 .error .icon-btn:enabled:hover {
-  background: rgb(239 68 68 / 16%);
+  background: color-mix(in srgb, var(--block) 16%, transparent);
   border-color: transparent;
 }
-main > .error {
+.shell:not(.console) main > .error {
   margin-bottom: 12px;
 }
 .conversation .error {
@@ -788,8 +905,8 @@ main > .error {
   margin-top: 8px;
   padding: 8px 10px 8px 12px;
   border-radius: 7px;
-  border: 1px solid rgb(239 68 68 / 42%);
-  background: rgb(239 68 68 / 12%);
+  border: 1px solid color-mix(in srgb, var(--block) 42%, transparent);
+  background: color-mix(in srgb, var(--block) 12%, transparent);
 }
 .recording-meta {
   display: flex;
@@ -829,7 +946,7 @@ main > .error {
   margin-top: 8px;
 }
 .offline-host {
-  border-color: rgb(239 68 68 / 28%);
+  border-color: color-mix(in srgb, var(--block) 28%, transparent);
 }
 .connecting {
   height: 100dvh;
@@ -841,7 +958,7 @@ main > .error {
 /* Keep the sandbox call visible beside the activity log. */
 @media (min-width: 861px) {
   .call {
-    max-height: 760px;
+    max-height: calc(100dvh - 102px);
     min-height: min-content;
     align-self: start;
     height: 100%;
@@ -859,7 +976,7 @@ main > .error {
   }
   .toolbar,
   main {
-    padding-inline: 18px;
+    --gutter: 18px;
   }
   .panel {
     padding: 16px;
@@ -940,10 +1057,10 @@ main > .error {
 @media (max-width: 580px) {
   .toolbar,
   main {
-    padding-inline: 12px;
+    --gutter: 12px;
   }
   .toolbar {
-    gap: 8px;
+    gap: 4px;
   }
   .brand {
     font-size: 18px;
@@ -963,7 +1080,6 @@ main > .error {
   .toolbar .connection.safe {
     font-size: 0;
     gap: 0;
-    margin-right: 6px;
   }
   .reset {
     padding-inline: 8px;
@@ -1036,18 +1152,18 @@ main > .error {
   .recording-strip button {
     flex: 1;
   }
-  .services:not(.single) .service {
+  .shell:not(.console) .services:not(.single) .service {
     flex-direction: column;
     align-items: flex-start;
   }
-  .single .service-icon {
+  .shell:not(.console) .single .service-icon {
     display: none;
   }
   .tiny {
     font-size: 10.5px;
     padding-inline: 7px;
   }
-  .bars > div > div:first-child {
+  .bars:not(.host-summary-grid) > div > div:first-child {
     align-items: start;
     flex-direction: column;
     gap: 3px;
@@ -1063,9 +1179,6 @@ main > .error {
   }
 }
 @media (max-width: 360px) {
-  .reset svg {
-    display: none;
-  }
   .heading {
     font-size: 14px;
     gap: 7px;
@@ -1075,10 +1188,6 @@ main > .error {
   }
   .conversation form {
     gap: 4px;
-  }
-  .conversation form button {
-    width: 42px;
-    min-height: 44px;
   }
   .conversation form input {
     padding-inline: 8px;
@@ -1098,44 +1207,77 @@ main > .error {
   }
 }
 
-/* Live console: the header, alerts and composer stay outside the scroll area. */
+/* Only the tab content scrolls. Keep the header and navigation in normal flow. */
 .console,
 .console main {
   display: flex;
   flex-direction: column;
 }
-.console {
+.shell.console {
   height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.console header {
+  position: static;
+  flex: 0 0 auto;
 }
 .console :is(.toolbar, main) {
   width: 100%;
-  max-width: 896px;
+  max-width: 1360px;
 }
 .console main {
   margin-block: 0;
-  padding-bottom: max(16px, env(safe-area-inset-bottom));
-  gap: 12px;
-}
-.console :is(main, .conversation, .tab-body) {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
-.console :is(.sound, .icon-btn, nav button, .replay) {
+.console main > :not(nav, .tab-body) {
+  margin-top: 12px;
+}
+/* Contain absolutely positioned screen-reader labels within their scroller.
+   Otherwise their offscreen positions can increase the document scroll height. */
+.console .tab-body,
+.transcript {
+  position: relative;
+}
+.console .tab-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
+  padding: 14px 4px max(24px, env(safe-area-inset-bottom));
+}
+.console :is(.sound, .icon-btn, nav button, .replay),
+.theme-toggle {
   background: transparent;
   border-color: transparent;
   color: var(--muted);
+}
+.theme-toggle {
+  flex: none;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+}
+.toolbar :is(.theme-toggle, .sound, .sign-out):enabled:hover {
+  background: var(--control);
+  color: var(--title);
 }
 .console .sound {
   margin-left: 0;
 }
 .console nav {
   display: flex;
+  flex-shrink: 0;
   gap: 24px;
   border-bottom: 1px solid var(--line);
-  margin-top: 4px;
+  background: var(--frame);
 }
 .console nav button {
-  position: relative;
   padding: 12px 2px;
   gap: 7px;
   border: none;
@@ -1144,20 +1286,41 @@ main > .error {
 }
 .console nav button:enabled:hover {
   background: transparent;
-  color: var(--ink);
+  color: var(--title);
 }
-.console nav [aria-current] {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+.console nav button[aria-current] {
+  color: var(--title);
+  border-bottom-color: var(--accent-soft);
+  font-weight: 620;
 }
 .console .conversation {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 840px;
+  margin-inline: auto;
   background: none;
-  padding: 0;
+  padding: 0 0 max(16px, env(safe-area-inset-bottom));
   border: none;
-  margin: 0;
+}
+.console
+  .conversation
+  > :is(
+    .transcript,
+    form,
+    .briefing,
+    .voice-mode,
+    .recording-strip,
+    .quick,
+    .error
+  ) {
+  max-width: 820px;
+  width: 100%;
+  margin-inline: auto;
 }
 .console .transcript {
   padding: 16px 6px;
+  overscroll-behavior: contain;
 }
 .console .line {
   font-size: 15px;
@@ -1206,9 +1369,6 @@ main > .error {
   border-radius: 7px;
   border: 1px solid var(--edge);
 }
-.console .conversation form:focus-within {
-  border-color: var(--ink);
-}
 .console .conversation form input {
   outline: none;
   background: transparent;
@@ -1244,11 +1404,6 @@ main > .error {
 .overview span {
   margin-left: auto;
 }
-.tab-body {
-  overflow: auto;
-  overflow-wrap: anywhere;
-  padding-top: 10px;
-}
 .overview p,
 .note {
   margin-top: 10px;
@@ -1258,35 +1413,155 @@ main > .error {
 }
 .console .entries {
   max-height: none;
+  overflow: visible;
+}
+.activity-grid,
+.activity-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+@media (min-width: 1024px) {
+  .activity-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+}
+.host-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.host-summary-grid .flex {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.console .health {
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.monitors-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.monitors-bar .filters {
+  margin-top: 0;
+}
+.monitors-bar button {
+  min-height: 36px;
+}
+.monitor-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 280px;
+  min-height: 36px;
+  font-size: 13px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 11px;
+  color: var(--ink);
+}
+.monitors-bar .add {
+  margin-left: auto;
 }
 .console .services {
-  gap: 0;
-  background: var(--raised);
-  border-radius: 7px;
-  padding-inline: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: min-content;
+  align-content: start;
+  gap: 10px;
+  margin-top: 12px;
 }
 .console .service {
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  padding: 14px 0;
+  background: var(--panel);
+  border-radius: 9px;
+  padding: 14px 16px;
   flex-wrap: nowrap;
 }
-.console .service + .service {
-  border-top: 1px solid var(--line);
+.console .service.critical {
+  border-color: color-mix(in srgb, var(--block) 38%, transparent);
 }
 .console .service-meta {
   flex-basis: 0;
 }
 .console .service-icon {
-  background: transparent;
-  border: none;
+  background: var(--control);
+  color: var(--accent-soft);
+}
+.console .service strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.service-meta > :is(.base-badge, .tiny) {
+  margin-left: 6px;
+}
+.base-badge {
+  display: inline-block;
+  font: 500 10.5px/1 var(--mono);
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--control);
+  border: 1px solid var(--line);
   color: var(--muted);
+  white-space: nowrap;
+}
+.service-actions .icon-btn {
+  border-color: var(--line);
+}
+.service-actions .icon-btn:enabled:hover {
+  background: var(--active);
+  color: var(--title);
+}
+.service-actions .remove:enabled:hover {
+  color: var(--block);
+  background: color-mix(in srgb, var(--block) 10%, transparent);
+  border-color: color-mix(in srgb, var(--block) 25%, transparent);
 }
 .paused small {
   color: var(--muted);
 }
+@media (min-width: 700px) {
+  .console .services:has(> .service:nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1140px) {
+  .console .services:has(> .service:nth-child(3)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 699px) {
+  .monitors-bar {
+    gap: 8px;
+  }
+  .monitors-bar .monitor-search {
+    order: 1;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
 @media (max-width: 580px) {
+  .host-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .console .service {
+    padding: 12px;
+  }
+  .monitor-search {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .monitors-bar button {
+    padding-inline: 10px;
+    gap: 6px;
+  }
   .console .actions strong {
     justify-content: center;
     width: 100%;
@@ -1309,13 +1584,10 @@ main > .error {
   .console .line {
     font-size: 14px;
   }
-  .console .services {
-    padding-inline: 10px;
-  }
 }
 @media (max-height: 540px) {
-  .console main {
-    gap: 5px;
+  .console main > :not(nav, .tab-body) {
+    margin-top: 5px;
   }
   .console .toolbar {
     min-height: 44px;
@@ -1324,9 +1596,6 @@ main > .error {
     padding-block: 4px;
     min-height: 32px;
   }
-  .console .conversation {
-    min-height: 180px;
-  }
   .console .conversation > .quick {
     display: none;
   }
@@ -1334,10 +1603,6 @@ main > .error {
 
 .call .speaking-pill {
   margin-bottom: 10px;
-}
-.console nav .dot {
-  position: absolute;
-  right: -8px;
 }
 .briefing,
 .briefing [role="group"],
@@ -1351,6 +1616,8 @@ main > .error {
 .briefing {
   flex-wrap: wrap;
   justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
 }
 .briefing button {
   min-height: 34px;
@@ -1362,10 +1629,12 @@ main > .error {
   color: var(--muted);
 }
 .briefing [role="group"] {
-  background: var(--frame);
+  background: var(--raised);
+  border: 1px solid var(--line);
   padding: 3px;
   border-radius: 7px;
   gap: 0;
+  max-width: 100%;
 }
 .briefing [role="group"] button {
   font-size: 12px;
@@ -1374,12 +1643,12 @@ main > .error {
   color: var(--muted);
 }
 .briefing button[aria-pressed="true"] {
-  background: var(--active);
-  color: var(--ink);
+  background: var(--panel);
+  color: var(--title);
 }
 .fleet {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
   gap: 12px;
 }
 .fleet:empty {
@@ -1429,7 +1698,7 @@ dialog {
   border-radius: 7px;
 }
 dialog::backdrop {
-  background: rgb(0 0 0 / 72%);
+  background: var(--backdrop);
 }
 .sheet {
   padding: 20px;
@@ -1467,9 +1736,18 @@ dialog::backdrop {
   padding-inline: 6px;
 }
 @media (max-width: 580px) {
-  .console nav .dot {
-    right: 1px;
-    top: 5px;
+  .shell button,
+  .shell button[class],
+  .shell .briefing [role="group"] button,
+  .console nav button,
+  .sheet :is(button, input, select) {
+    min-height: 44px;
+  }
+  .shell :is(.sound, .theme-toggle, .icon-btn),
+  .sheet .icon-btn,
+  .conversation form button {
+    width: 44px;
+    flex-shrink: 0;
   }
   .console .heading {
     flex-wrap: wrap;
@@ -1480,8 +1758,8 @@ dialog::backdrop {
   .durable-row .tiny {
     display: none;
   }
-  .console .conversation form input {
-    font-size: 16px;
+  .conversation form input {
+    min-height: 44px;
   }
   .briefing button {
     padding-inline: 7px;
@@ -1490,7 +1768,43 @@ dialog::backdrop {
     padding: 15px;
   }
 }
+@media (max-width: 460px) {
+  .monitors-bar .filters {
+    flex-basis: 100%;
+  }
+  .monitors-bar .filters button {
+    flex: 1 0 auto;
+    padding-inline: 5px;
+  }
+  .monitors-bar .monitor-search {
+    order: 0;
+    flex: 1;
+  }
+  .monitors-bar .filters + .add {
+    width: 100%;
+  }
+  .monitors-bar .add {
+    font-size: 12px;
+  }
+}
 @media (max-width: 360px) {
+  .toolbar {
+    gap: 2px;
+  }
+  .toolbar .brand {
+    gap: 4px;
+    font-size: 16px;
+  }
+  .toolbar .brand svg {
+    width: 20px;
+    height: 20px;
+  }
+  .toolbar .mode {
+    padding-inline: 5px;
+  }
+  .monitor-search::placeholder {
+    font-size: 13px;
+  }
   .console nav svg {
     width: 14px;
     height: 14px;
@@ -1502,44 +1816,29 @@ dialog::backdrop {
     gap: 3px;
     padding: 4px;
   }
-  .shell
-    :is(
-      nav,
-      .quick,
-      .voice-mode,
-      .recording-strip,
-      .pause-options,
-      .filters,
-      .briefing,
-      .add-form,
-      .service-actions
-    )
-    button,
-  .shell .briefing [role="group"] button,
-  .shell :is(.reset, .sound, .icon-btn, .replay, .jump-latest, .speaking-pill) {
-    min-height: 44px;
-  }
-  .shell :is(.sound, .icon-btn) {
-    width: 44px;
-    flex-shrink: 0;
-  }
   .briefing button {
     padding-inline: 5px;
     gap: 5px;
   }
-  .console .conversation:has(.recording-strip) {
-    min-height: 360px;
-  }
-  .toolbar .brand {
-    font-size: 16px;
-  }
 }
-@media (max-height: 650px) {
+/* In landscape, scroll alerts with the tab and keep the tab switcher visible. */
+@media (max-height: 420px) {
   .console main {
-    overflow: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .console nav {
-    margin-top: 6px;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  .console .tab-body {
+    flex: none;
+    overflow: visible;
+  }
+  .console .transcript {
+    min-height: 80px;
+    padding-block: 6px;
   }
 }
 
@@ -1555,6 +1854,25 @@ dialog::backdrop {
   width: auto;
   padding-inline: 10px;
   border-radius: 7px;
+}
+@media (max-width: 650px) {
+  .shell:not(.console) .toolbar {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-block: 6px;
+  }
+}
+@media (max-width: 400px) {
+  .shell:not(.console) .toolbar {
+    gap: 2px;
+  }
+  .shell:not(.console) .toolbar .brand svg,
+  .reset svg {
+    display: none;
+  }
+  .reset {
+    padding-inline: 5px;
+  }
 }
 @media (max-width: 580px) {
   .toolbar:has(.connection.block),
@@ -1582,8 +1900,12 @@ dialog::backdrop {
     max(24px, env(safe-area-inset-left));
 }
 .auth-layout {
-  width: min(100%, 332px);
+  width: min(100%, 408px);
   min-width: 0;
+  background: var(--panel);
+  padding: clamp(20px, 6vw, 38px);
+  border-radius: 14px;
+  border: 1px solid var(--line);
 }
 .auth-layout .brand {
   justify-content: center;
@@ -1607,7 +1929,6 @@ dialog::backdrop {
   gap: 10px;
 }
 .auth-retry h2 {
-  color: var(--ink);
   font-size: 18px;
   margin-bottom: 6px;
 }
@@ -1629,15 +1950,13 @@ dialog::backdrop {
 .sign-in input {
   width: 100%;
   min-height: 44px;
-  background: var(--panel);
+  background: var(--canvas);
   border: 1px solid var(--edge);
   padding-inline: 12px;
   font-size: 16px;
 }
 .sign-in input:focus {
-  border-color: var(--ink);
-  outline: 1px solid var(--ink);
-  outline-offset: 0;
+  border-color: var(--focus);
 }
 .password-field {
   position: relative;
@@ -1688,7 +2007,8 @@ dialog::backdrop {
   .sign-out span {
     display: none;
   }
-  .toolbar:has(.connection:not(.safe)) .sound {
+  .toolbar:has(.connection:not(.safe)) .sound,
+  .shell:not(.console) .toolbar:has(.connection:not(.safe)) .theme-toggle {
     margin-left: auto;
   }
 }
