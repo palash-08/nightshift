@@ -3,6 +3,8 @@ Description=Nightshift Controller (FastAPI)
 Documentation=https://github.com/palash-08/nightshift
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -19,8 +21,6 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=3s
-StartLimitIntervalSec=60
-StartLimitBurst=5
 TimeoutStopSec=15s
 
 # Hardening

@@ -3,6 +3,8 @@ Description=Nightshift Read-Only Monitoring Agent
 Documentation=https://github.com/palash-08/nightshift
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -15,8 +17,6 @@ ExecStart=/usr/local/bin/nightshift-agent -dynamic -host ${NIGHTSHIFT_HOST_ID} -
 UMask=0077
 Restart=on-failure
 RestartSec=5s
-StartLimitIntervalSec=60
-StartLimitBurst=5
 TimeoutStopSec=10s
 
 # Hardening (read-only /proc + statfs + systemctl/journalctl only)

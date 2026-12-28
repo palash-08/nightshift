@@ -1,6 +1,6 @@
 # Durable incident coordination
 
-**Recommendation** — Trial [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable) on missed-call escalation. Keep the FastAPI controller authoritative for state, permissions and execution. No production dependency has been added.
+**Status** — Implemented as an optional sidecar in [orchestrator/](../orchestrator/README.md) using pinned `@earendil-works/pi-durable@1.12.0` and SQLite (missed-call escalation, timed monitor snoozes, and read-only Detective investigations). FastAPI remains authoritative for state, permissions, and execution. The original evaluation notes are kept below for context.
 
 ## Where recovery matters
 

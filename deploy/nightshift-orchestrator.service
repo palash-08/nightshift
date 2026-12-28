@@ -3,6 +3,8 @@ Description=Nightshift Durable Sidecar (pi-durable)
 Documentation=https://github.com/palash-08/nightshift
 After=network-online.target nightshift-controller.service
 Wants=network-online.target nightshift-controller.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -21,8 +23,6 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5s
-StartLimitIntervalSec=60
-StartLimitBurst=5
 TimeoutStopSec=20s
 
 # Hardening
