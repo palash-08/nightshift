@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .monitors import redact_secrets
 from .prism_gate import APPROVE, DENY, REPAIRS, classify, normalize
 from .sandbox import Sandbox
+from .speech import concise, speech_for
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,12 @@ class Room:
             "services": [dict(s, host_id="default") for s in self.sandbox.services()],
             "pending": self.pending,
             "decision": self.decision,
-            "transcript": self.transcript,
+            "transcript": [
+                dict(line, spoken=speech_for(line, self.pending))
+                if line["speaker"] == "Nightshift"
+                else line
+                for line in self.transcript
+            ],
             "audit": self.audit,
             "triage": self.triage,
             "live": bool(self.provider),
@@ -92,11 +98,18 @@ class Room:
             *self.audit[:39],
         ]
 
-    def line(self, text, speaker="Nightshift"):
-        self.transcript = [
-            *self.transcript[-23:],
-            {"id": uuid4().hex, "speaker": speaker, "text": redact_secrets(text)},
-        ]
+    def line(self, text, speaker="Nightshift", *, spoken=None, approval=False, lang=None):
+        line = {"id": uuid4().hex, "speaker": speaker, "text": redact_secrets(text)}
+        if speaker == "Nightshift":
+            line["spoken"] = concise(
+                spoken if spoken is not None else text, briefing=bool(lang)
+            )
+            if approval:
+                line["approval_id"] = self.pending["id"]
+                line["approval_expires"] = self.pending["expires"]
+            if lang:
+                line["lang"] = lang
+        self.transcript = [*self.transcript[-23:], line]
 
     def publish(self, *, meaningful=True):
         self.snapshot_seq += 1
@@ -141,9 +154,10 @@ class Room:
             self.reset()
             self.incident = uuid4().hex
             self.sandbox = sandbox
-            self.brief, self.triage = redact_secrets(brief), triage
+            self.brief = concise(brief, sandbox.brief())
+            self.triage = triage if self.brief == brief else "Sandbox fallback"
             self.log(f"Alert · {scenario.replace('_', ' ').upper()}", "block")
-            self.log(f"{triage} · diagnosis ready")
+            self.log(f"{self.triage} · diagnosis ready")
             self.phase = "ringing"
             self.publish()
             return self.snapshot()
@@ -179,7 +193,9 @@ class Room:
         self.decision = vars(verdict)
         self.log(f"{verdict.source} · {text}", verdict.tier)
         if verdict.tier == "safe":
-            self.line(self.sandbox.inspect())
+            self.line(
+                self.sandbox.inspect(), spoken=self.sandbox.brief().partition(". ")[0] + "."
+            )
         elif verdict.tier == "confirm":
             label = REPAIRS[self.sandbox.scenario][1]
             self.pending = {
@@ -188,7 +204,9 @@ class Room:
                 "label": label,
                 "expires": time.time() + 45,
             }
-            self.line(f"{label}? Say “confirm” or “cancel” within 45 seconds.")
+            self.line(
+                f"{label}? Say “confirm” or “cancel” within 45 seconds.", approval=True
+            )
         elif verdict.source == "Prism unavailable":
             self.line("I couldn't verify that request with Prism. Nothing changed.")
         else:

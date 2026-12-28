@@ -53,6 +53,7 @@ from .monitors import (
 )
 from .prism_gate import classify, classify_monitor_action, normalize
 from .room import API_ERRORS, Room, report_failure
+from .speech import concise, fleet_summary
 
 logger = logging.getLogger(__name__)
 
@@ -621,8 +622,8 @@ class MonitorRoom(Room):
         )
 
     @atomic
-    def line(self, text, speaker="Nightshift"):
-        super().line(text, speaker)
+    def line(self, text, speaker="Nightshift", **options):
+        super().line(text, speaker, **options)
 
     @property
     def eligible(self):
@@ -822,6 +823,31 @@ class MonitorRoom(Room):
         )
         return data
 
+    def _incident_summary(self):
+        host = self.incident_host_id or self.primary_host_id
+        entry = self.hosts.get(host)
+        if not entry or time.monotonic() - entry["last_seen"] >= HEARTBEAT_TIMEOUT:
+            return "The agent stopped reporting. Service health is unknown."
+        spec = self.monitors.get(self.active_monitor_id)
+        if spec:
+            state = self.monitor_states.get((host, spec.id), {})
+            if state.get("status") != "critical":
+                return "The incident is still open. Check Monitors for the latest reading."
+            return concise(
+                f"The {spec.name} check is failing on {host}. See Monitors for details.",
+                "A monitored check is failing. See Monitors for details.",
+            )
+        sample = entry["sample"]
+        if not sample.base_probe:
+            return "The service probe is disabled. Service health is unknown."
+        if sample.stopped:
+            return "The demo worker has stopped. Its health check is failing."
+        if sample.healthy:
+            return "The latest check passed. Recovery still needs verification."
+        if sample.detail.startswith("HTTP "):
+            return f"The service returned {sample.detail}. The cause is unconfirmed."
+        return "The service is unreachable. The cause is unconfirmed."
+
     def facts(self):
         host = self.incident_host_id or self.primary_host_id
         entry = self.hosts.get(host)
@@ -970,8 +996,11 @@ class MonitorRoom(Room):
     def _finish_investigation(self, incident, sample, allow_auto, plan, verdict):
         if self.incident != incident or self.phase != "investigating":
             return
-        self.triage = "DeepSeek V4.1 Flash" if plan else "Probe fallback"
-        self.brief = redact_secrets(plan.brief if plan else self.facts()[:240])
+        fallback = self._incident_summary()
+        self.brief = concise(plan.brief, fallback) if plan else fallback
+        self.triage = (
+            "DeepSeek V4.1 Flash" if plan and self.brief == plan.brief else "Probe fallback"
+        )
         if verdict:
             self.decision = vars(verdict)
         recent = (
@@ -1394,7 +1423,12 @@ class MonitorRoom(Room):
             }
             reply = f"{label}? Confirm or cancel within 45 seconds."
             self.log(f"{verdict.source} · pending · {label}", "confirm")
-        self.line(reply)
+        spoken = (
+            f"Watching {spec.name} every {spec.interval} seconds."
+            if action == "add_monitor"
+            else None
+        )
+        self.line(reply, spoken=spoken, approval=self.pending is not None)
         self.publish()
         return {
             "handled": True,
@@ -1825,12 +1859,12 @@ class MonitorRoom(Room):
     def _store_briefing(self, text, lang, prompt):
         if prompt:
             self.line(prompt, "You")
-        self.line(text)
+        self.line(text, lang=lang)
         line = self.transcript[-1]
-        line["lang"] = lang
         self.latest_briefing = {
             "id": line["id"],
             "text": line["text"],
+            "spoken": line["spoken"],
             "lang": lang,
             "at": int(time.time() * 1000),
         }
@@ -1940,6 +1974,11 @@ class MonitorRoom(Room):
             self.expire()
             self.check_revision(revision)
             facts = self.facts() if in_call else self.host_facts()
+            fallback = (
+                self._incident_summary()
+                if in_call
+                else fleet_summary(self._host_views(time.monotonic()), text)
+            )
             transcript = self.transcript
             can_answer = bool(in_call or self.hosts or self.monitors)
             scenario = "worker_down" if self.incident else "nginx_502"
@@ -1949,20 +1988,22 @@ class MonitorRoom(Room):
             if can_answer
             else "Try asking about CPU, RAM, disk, or top processes."
         )
+        spoken = fallback if can_answer else reply
         if self.provider and can_answer and (not verdict or verdict.tier == "safe"):
             try:
                 reply = await asyncio.wait_for(
                     reasoning.answer(self.provider, facts, transcript, text), 8
                 )
+                spoken = concise(reply, fallback)
             except API_ERRORS:
                 report_failure("answer")
         async with self.lock:
             self.expire()
             self.check_revision(revision)
-            return self._respond(text, "status", reply, verdict)
+            return self._respond(text, "status", reply, verdict, spoken=spoken)
 
     @atomic
-    def _respond(self, text, intent, reply, verdict=None):
+    def _respond(self, text, intent, reply, verdict=None, *, spoken=None):
         self.line(text, "You")
         self.decision = vars(verdict) if verdict else None
         if verdict:
@@ -1985,7 +2026,14 @@ class MonitorRoom(Room):
                 f"{intent} · {redact_secrets(text)[:80]}",
                 "block" if intent == "blocked" else "safe",
             )
-        self.line(reply)
+        if intent == "list_monitors" and self.monitors:
+            count = len(self.monitors)
+            noun = "monitor" if count == 1 else "monitors"
+            spoken = f"You have {count} configured {noun}. The full list is on screen."
+        if verdict and verdict.tier != "safe":
+            # Always speak the actual decision, never the proposed status summary.
+            spoken = reply
+        self.line(reply, spoken=spoken, approval=bool(verdict and self.pending))
         self.publish()
         return {
             "handled": True,

@@ -22,7 +22,7 @@ Tap the fleet summary at the start of Chat to open Monitors. Suggested questions
 
 ### Audio and voice
 
-- **Listen** reads one Nightshift reply. Tap **Stop** on that reply or in the playback bar to cancel loading or stop playback. The bar shows elapsed and total time and remains available when you change tabs.
+- **Listen** plays a short summary from the controller. Detailed diagnostics stay in the transcript. Replaying an expired or replaced approval tells you it is closed. Tap **Stop** on that reply or in the playback bar to cancel loading or stop playback. The bar shows elapsed and total time and remains available when you change tabs.
 - **Mute spoken replies** in the header remembers your setting. Listen works once without unmuting future replies. Typed fleet questions stay quiet by default. Choose **Briefing** above the composer and select English or Hinglish to get a summary. Calls, voice replies and English or Hinglish briefings can play automatically.
 - **Hands-free** starts continuous listening in the foreground. After a short silence the app sends the utterance. Wait for approval prompts to finish before saying “confirm” or “cancel”. Ordinary spoken responses can be interrupted. Use the switch again to stop listening.
 - If permission is denied, tap **Open microphone settings** and allow the microphone under Permissions. Voice also requires Sarvam on the controller.

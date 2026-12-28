@@ -7,6 +7,7 @@ let playback,
   playerUnlocked = false,
   activeObjectUrl = null,
   speechAbort = null,
+  speechLine = null,
   synthSpeaking = false,
   playToken = 0,
   context,
@@ -18,6 +19,7 @@ const SILENT_WAV =
 
 function speaking() {
   return Boolean(
+    speechAbort ||
     playback ||
     synthSpeaking ||
     window.speechSynthesis?.speaking ||
@@ -25,16 +27,22 @@ function speaking() {
   );
 }
 
+function speechState() {
+  if (!speechLine || !(speechAbort || playback || synthSpeaking)) return null;
+  return { id: speechLine.id, loading: Boolean(speechAbort) };
+}
+
 function notifySpeaking() {
-  const active = speaking();
+  const active = speechState();
+  if (!active) speechLine = null;
   for (const listener of speakingListeners) listener(active);
 }
 
 export function useSpeaking() {
-  const [active, setActive] = useState(speaking);
+  const [active, setActive] = useState(speechState);
   useEffect(() => {
     speakingListeners.add(setActive);
-    setActive(speaking());
+    setActive(speechState());
     return () => speakingListeners.delete(setActive);
   }, []);
   return active;
@@ -118,14 +126,19 @@ export function ring() {
 
 export function speak(line, live, warn, onExpired) {
   silence();
+  speechLine = line;
   const token = playToken;
   const fallback = () => {
     if (token !== playToken) return;
-    if (!window.speechSynthesis) {
+    if (line.approval_expires && Date.now() >= line.approval_expires * 1000) {
+      notifySpeaking();
+      return warn("This approval has expired. Check the current request.");
+    }
+    if (!window.speechSynthesis || !line.spoken) {
       notifySpeaking();
       return warn("Audio unavailable. Follow the transcript.");
     }
-    const speech = new SpeechSynthesisUtterance(line.text);
+    const speech = new SpeechSynthesisUtterance(line.spoken);
     speech.lang = "en-IN";
     speech.onstart = () => {
       if (token === playToken) {
@@ -144,17 +157,27 @@ export function speak(line, live, warn, onExpired) {
       synthSpeaking = false;
       notifySpeaking();
       if (!["interrupted", "canceled"].includes(e.error))
-        warn("Audio paused. Tap replay.");
+        warn("Audio paused. Tap Listen.");
     };
     synthSpeaking = true;
     notifySpeaking();
-    window.speechSynthesis.speak(speech);
+    try {
+      window.speechSynthesis.speak(speech);
+    } catch {
+      synthSpeaking = false;
+      notifySpeaking();
+      warn("Audio unavailable. Follow the transcript.");
+    }
   };
   if (!live) return fallback();
   const controller = new AbortController();
   speechAbort = controller;
+  notifySpeaking();
+  let fallbackStarted = false;
   const failed = (err) => {
-    if (token !== playToken) return;
+    if (token !== playToken || fallbackStarted) return;
+    fallbackStarted = true;
+    speechAbort = null;
     if (playback) {
       playback.onended = null;
       playback.onerror = null;
@@ -162,9 +185,9 @@ export function speak(line, live, warn, onExpired) {
       playback = null;
     }
     revokeObjectUrl();
-    notifySpeaking();
     if (err?.name === "NotAllowedError") {
-      warn("Playback blocked by browser. Tap Replay to listen.");
+      notifySpeaking();
+      warn("Playback blocked by browser. Tap Listen to retry.");
       return;
     }
     warn("Bulbul unavailable. Using device speech.");
@@ -176,7 +199,13 @@ export function speak(line, live, warn, onExpired) {
     .then(async (response) => {
       if (token !== playToken) return;
       if (response.status === 401) {
+        silence();
         onExpired?.();
+        return;
+      }
+      if (response.status === 409 || response.status === 404) {
+        silence();
+        warn("That reply is no longer current. Check the latest message.");
         return;
       }
       if (!response.ok) throw Error("Speech request failed");

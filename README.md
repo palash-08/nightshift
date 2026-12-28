@@ -48,6 +48,7 @@ On localhost or HTTPS, answer the call and allow microphone access. Nightshift u
 
 - **Hands-free** detects speech locally. Speak to interrupt an ordinary reply, then pause for about 0.6 seconds to send the clip. Hiding the tab or ending the call stops capture.
 - **Voice message** records one clip. Tap the mic to start and tap again to send, or let the 20-second timer finish.
+- **Listen** plays a short spoken version of a reply. Tap **Stop** while it loads or plays. Replaying once preserves your mute setting. If the model is unavailable, the controller summarizes structured readings for speech and keeps detailed diagnostics in the transcript. Older messages without a stored summary direct you to the screen.
 
 Wait for the approval prompt to finish before saying **confirm** or **cancel**. Hands-free mode ignores speech during that prompt to avoid picking up its own voice.
 

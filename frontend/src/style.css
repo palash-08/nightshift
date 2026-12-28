@@ -756,9 +756,15 @@ h2 {
   background: none;
   border-color: transparent;
   box-shadow: none;
-  min-height: 26px;
-  width: 30px;
+  min-height: 36px;
+  width: auto;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 12px;
   margin-left: 4px;
+}
+.line .replay[aria-label="Stop audio"] {
+  color: var(--danger, #fb7185);
 }
 .replay svg {
   width: 14px;

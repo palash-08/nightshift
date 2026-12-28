@@ -24,6 +24,7 @@ from starlette.datastructures import Headers, MutableHeaders
 
 from .room import API_ERRORS, Event, Room, report_failure
 from .sarvam import Sarvam
+from .speech import speech_for
 
 logger = logging.getLogger(__name__)
 
@@ -447,9 +448,12 @@ def create_app(provider=None, *, monitor=None):
             raise HTTPException(404)
         try:
             kwargs = {"lang": line["lang"]} if "lang" in line else {}
-            return Response(
-                await provider.speak(line["text"], **kwargs), media_type="audio/wav"
-            )
+            spoken = speech_for(line, room.pending)
+            audio = await provider.speak(spoken, **kwargs)
+            # An approval can expire or be replaced while Bulbul is working.
+            if speech_for(line, room.pending) != spoken:
+                raise HTTPException(409, "Approval changed. Check the current request.")
+            return Response(audio, media_type="audio/wav")
         except API_ERRORS:
             report_failure("speech")
             raise HTTPException(502, "Speech unavailable.")

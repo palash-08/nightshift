@@ -1042,7 +1042,7 @@ function Console({ onExpired }) {
   const [originError, setOriginError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState("");
-  const isSpeaking = useSpeaking();
+  const speech = useSpeaking();
 
   function acceptSnapshot(next, resetSeq = false) {
     if (
@@ -1370,6 +1370,10 @@ function Console({ onExpired }) {
     const timer = setInterval(ring, 2200);
     return () => clearInterval(timer);
   }, [phase, muted, audio, room?.reminder?.id]);
+  // Cancel the previous prompt before a replacement or a resolution is read.
+  useEffect(() => {
+    silence();
+  }, [room?.pending?.id]);
   useEffect(() => {
     if (!active && phase !== "recovered") {
       silence();
@@ -1446,7 +1450,7 @@ function Console({ onExpired }) {
         if (voice && ok) {
           const line = snapshotRef.current?.transcript?.at(-1);
           if (line?.speaker === "Nightshift") {
-            setSpoken({ id: line.id, text: line.text });
+            setSpoken(line);
           }
         }
         return ok;
@@ -1469,10 +1473,7 @@ function Console({ onExpired }) {
       if (data.snapshot && !acceptSnapshot(data.snapshot)) return true;
       const reply = data.snapshot?.transcript?.at(-1);
       if (voice && (data.id || reply?.speaker === "Nightshift")) {
-        setSpoken({
-          id: data.id ?? reply.id,
-          text: data.text ?? data.reply ?? reply?.text,
-        });
+        setSpoken(data.id && data.id !== reply?.id ? { id: data.id } : reply);
       }
       return true;
     } catch (e) {
@@ -1647,10 +1648,10 @@ function Console({ onExpired }) {
       )}
     </div>
   );
-  const speakingPill = isSpeaking ? (
+  const speakingPill = speech ? (
     <button type="button" className="speaking-pill" onClick={silence}>
-      <Volume2 />
-      <span>Speaking · Stop</span>
+      <Square />
+      <span>{speech.loading ? "Loading audio" : "Speaking"} · Stop</span>
     </button>
   ) : null;
   const errorBanner = error ? (
@@ -1730,23 +1731,35 @@ function Console({ onExpired }) {
             {line.text}
             {(!liveMode || room.live) && line.speaker === "Nightshift" && (
               <button
-                aria-label="Replay"
+                type="button"
+                aria-label={
+                  speech?.id === line.id ? "Stop audio" : "Listen to reply"
+                }
                 disabled={
-                  callClip.loading ||
-                  standbyClip.loading ||
-                  callClip.recording ||
-                  standbyClip.recording
+                  speech?.id !== line.id &&
+                  (callClip.loading ||
+                    standbyClip.loading ||
+                    callClip.recording ||
+                    standbyClip.recording)
                 }
                 className="replay"
                 onClick={() => {
+                  if (speech?.id === line.id) return silence();
                   enableSound();
                   setAudio(true);
-                  setMuted(false);
                   lastPlayed.current = line.id;
                   speak(line, room.live, warn, onExpired);
                 }}
               >
-                <Volume2 />
+                {speech?.id === line.id ? (
+                  <>
+                    <Square /> Stop
+                  </>
+                ) : (
+                  <>
+                    <Volume2 /> Listen
+                  </>
+                )}
               </button>
             )}
           </div>
