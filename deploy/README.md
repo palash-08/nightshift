@@ -13,7 +13,7 @@ Hardened `systemd` units, environment templates, cross-host agent installer, onl
 | `install-agent.sh` | One-command installer for adding remote Linux hosts over Tailscale/HTTPS |
 | `backup.sh` | Online SQLite backup with `integrity_check`, `0600` files, and 7-day retention |
 | `build-release.sh` | Builds `frontend/dist`, `linux/arm64` + `linux/amd64` static Go agents, optional APK, and SHA-256 checksums |
-| `run-sandbox.sh` | Starts the unauthenticated in-memory sandbox controller for the local 90-second demo |
+| `run-sandbox.sh` | Starts the unauthenticated in-memory sandbox controller for the local demo |
 | `base-probe.conf` | Example `systemd` drop-in that adds a base HTTP probe to `nightshift-agent.service` |
 
 ## Install Controller and Orchestrator
@@ -68,7 +68,7 @@ The supplied drop-in probes `http://127.0.0.1:8100/readyz`; edit the URL in the 
 
 ## Sandbox Demo
 
-For the 90-second chaos demo, `deploy/run-sandbox.sh` starts the in-memory sandbox controller (`NIGHTSHIFT_MONITOR=0`) on `http://127.0.0.1:8200`. It loads `SARVAM_API_KEY` privately from the environment, repo `.env`, or `/etc/nightshift/controller.env` without printing it.
+For the [recording walkthrough](../docs/demo-script.md), `deploy/run-sandbox.sh` starts the in-memory sandbox controller (`NIGHTSHIFT_MONITOR=0`) on `http://127.0.0.1:8200`. It loads `SARVAM_API_KEY` privately from the environment, repo `.env`, or `/etc/nightshift/controller.env` without printing it.
 
 ```sh
 ./deploy/run-sandbox.sh

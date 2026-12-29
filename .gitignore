@@ -15,6 +15,7 @@ playwright-report/
 nightshift.sqlite3*
 nightshift-durable.sqlite3*
 dist-release/
+/recording-kit/
 agent/nightshift-agent
 android/.gradle/
 android/.kotlin/

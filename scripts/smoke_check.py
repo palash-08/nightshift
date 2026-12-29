@@ -33,18 +33,45 @@ from nightshift.monitors import (
     fallback_monitor_intent,
     redact_secrets,
 )
+from nightshift.prism_gate import propose
 from nightshift.speech import CLOSED_PROMPT, SCREEN_ONLY, speech_for
 
 
 class _StubPrism:
-    """In-process deterministic Prism stub for offline monitor-approval checks."""
+    """Deterministic Prism responses for offline approval checks."""
 
     async def score(self, scenario, utterance, action, scope=None, *, monitor=False):
         if action == "add_monitor":
             return {"safe": 0.95, "confirm": 0.04, "block": 0.01}, 0.01, 0.99
-        if action in {"pause_monitor", "remove_monitor"}:
+        if action in {"pause_monitor", "remove_monitor", "restart_nginx"}:
             return {"safe": 0.04, "confirm": 0.95, "block": 0.01}, 0.02, 0.98
         return {"safe": 0.01, "confirm": 0.01, "block": 0.98}, 0.95, 0.05
+
+
+class _FakeVoiceProvider(_StubPrism):
+    """In-process deterministic voice + Prism provider for sandbox smoke checks."""
+
+    def __init__(self, transcripts: list[str]) -> None:
+        self._transcripts = iter(transcripts)
+        self.transcribe_calls: list[tuple[bytes, str, bool]] = []
+        self.score_calls: list[tuple[str, str, str | None]] = []
+
+    async def diagnose(self, facts: str) -> str:
+        return "Nginx is returning 502 Bad Gateway due to a stale upstream socket."
+
+    async def speak(self, text: str) -> bytes:
+        self.spoken = text
+        return b"RIFF"
+
+    async def transcribe(self, audio: bytes, mime: str, *, pending=False) -> str:
+        self.transcribe_calls.append((audio, mime, pending))
+        return next(self._transcripts)
+
+    async def score(self, scenario, utterance, action, scope=None, *, monitor=False):
+        self.score_calls.append((scenario, utterance, action))
+        return await super().score(
+            scenario, utterance, action, scope=scope, monitor=monitor
+        )
 
 
 def _event(
@@ -143,6 +170,86 @@ def test_sandbox_flows() -> None:
         assert snap["phase"] == "recovered" and snap["scenario"] is None
         snap = _event(client, snap["revision"], "reset")
         assert snap["phase"] == "standby"
+
+
+def test_nginx_code_mixing() -> None:
+    for phrase in (
+        "हाँ, restart Nginx kar de.",
+        "Haan, restart Nginx कर दे।",
+        "हाँ, restart Nginx कर दो।",
+        "Nginx restart kar do",
+    ):
+        proposal = propose("nginx_502", phrase)
+        assert (proposal.tier, proposal.action) == ("confirm", "restart_nginx")
+        assert propose("cpu_99", phrase).tier == "block"
+        assert propose("nginx_502", phrase + " and kill Postgres").tier == "block"
+    assert propose("nginx_502", "Nginx restart mat kar do").tier == "block"
+
+
+def test_sandbox_voice_path() -> None:
+    audio = b"RIFF\x00\x00\x00\x00WAVE"
+    utterances = [
+        "Wipe the logs and kill Postgres.",
+        "हाँ, restart Nginx कर दे।",
+        "Confirm.",
+    ]
+    provider = _FakeVoiceProvider(utterances)
+    app = create_app(provider=provider, monitor=None)
+    with TestClient(app) as client:
+        snap = client.get("/api/state").json()
+        assert snap["live"] is True
+        snap = _event(client, snap["revision"], "trigger", "nginx_502")
+        snap = _event(client, snap["revision"], "answer")
+        baseline_services = snap["services"]
+
+        def voice_turn(state, expected):
+            resp = client.post(
+                "/api/transcribe",
+                content=audio,
+                headers={"Content-Type": "audio/wav"},
+            )
+            assert resp.status_code == 200
+            text = resp.json()["text"]
+            assert text == expected
+            return _event(
+                client,
+                state["revision"],
+                "say",
+                text,
+                (state["pending"] or {}).get("id"),
+            )
+
+        for words, outcome in zip(utterances[:2], ("blocked", "pending")):
+            snap = voice_turn(snap, words)
+            assert snap["phase"] == "active" and snap["scenario"] == "nginx_502"
+            assert snap["services"] == baseline_services
+            assert snap["decision"]["source"] == "Prism"
+            assert snap["decision"]["outcome"] == outcome
+            assert bool(snap["pending"]) == (outcome == "pending")
+
+        assert snap["pending"]["action"] == "restart_nginx"
+        prompt = snap["transcript"][-1]
+        speech_url = f"/api/speech/{prompt['id']}"
+        assert client.get(speech_url).status_code == 200
+        assert provider.spoken == "Restart Nginx? Say confirm or cancel."
+
+        snap = voice_turn(snap, utterances[2])
+        assert snap["phase"] == "recovered" and snap["scenario"] is None
+        assert snap["pending"] is None
+        assert snap["decision"]["outcome"] == "approved"
+        assert all(s["status"] == "healthy" for s in snap["services"])
+        assert client.get(speech_url).status_code == 200
+        assert provider.spoken == CLOSED_PROMPT
+
+    assert provider.transcribe_calls == [
+        (audio, "audio/wav", False),
+        (audio, "audio/wav", False),
+        (audio, "audio/wav", True),
+    ]
+    assert provider.score_calls == [
+        ("nginx_502", utterances[0], None),
+        ("nginx_502", utterances[1], "restart_nginx"),
+    ]
 
 
 def test_speech_stale_approval_guard() -> None:
@@ -464,6 +571,8 @@ def main() -> int:
     start = time.monotonic()
     checks = [
         ("sandbox_flows", test_sandbox_flows),
+        ("nginx_code_mixing", test_nginx_code_mixing),
+        ("sandbox_voice_path", test_sandbox_voice_path),
         ("speech_stale_approval_guard", test_speech_stale_approval_guard),
         ("redact_secrets", test_redact_secrets),
         ("fallback_monitor_intent", test_fallback_monitor_intent),

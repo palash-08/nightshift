@@ -1494,7 +1494,7 @@ async function authRequest(action, credentials) {
   return data;
 }
 
-function SignIn({ message, onSignedIn }) {
+function SignIn({ message, demoLogin, onSignedIn }) {
   const [error, setError] = useState(message);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1521,6 +1521,24 @@ function SignIn({ message, onSignedIn }) {
       setBusy(false);
       password.current.focus();
       password.current.select();
+    }
+  }
+
+  async function signInDemo() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const session = await authRequest("demo");
+      if (!session.authenticated) throw Error();
+      onSignedIn(session);
+    } catch (err) {
+      setError(
+        err.status
+          ? err.message
+          : "Can’t reach Nightshift. Check your connection and try again.",
+      );
+      setBusy(false);
     }
   }
 
@@ -1582,6 +1600,16 @@ function SignIn({ message, onSignedIn }) {
           "Sign in"
         )}
       </button>
+      {demoLogin && (
+        <button
+          className="auth-demo"
+          disabled={busy}
+          type="button"
+          onClick={signInDemo}
+        >
+          Demo sign-in (read-only)
+        </button>
+      )}
     </form>
   );
 }
@@ -1612,6 +1640,7 @@ function App() {
   const [error, setError] = useState("");
 
   async function check(action) {
+    const keepDemo = session?.demo_login;
     setPending(action);
     setError("");
     setSession(null);
@@ -1620,7 +1649,7 @@ function App() {
       const data = await authRequest(action);
       setSession(
         action === "logout"
-          ? { authenticated: false, auth_required: true }
+          ? { authenticated: false, auth_required: true, demo_login: Boolean(keepDemo) }
           : data,
       );
       setPending(null);
@@ -1640,6 +1669,7 @@ function App() {
     return (
       <Console
         theme={theme}
+        isDemo={session.role === "demo"}
         onThemeChange={changeTheme}
         onSignOut={
           session.auth_required || session.via_cookie
@@ -1649,7 +1679,11 @@ function App() {
         onExpired={() => {
           setSession((current) =>
             current === session
-              ? { authenticated: false, auth_required: true }
+              ? {
+                  authenticated: false,
+                  auth_required: true,
+                  demo_login: Boolean(current?.demo_login),
+                }
               : current,
           );
           setMessage("Your session ended. Sign in again to continue.");
@@ -1684,7 +1718,11 @@ function App() {
             {signingOut ? "Signing out…" : "Checking session…"}
           </p>
         ) : (
-          <SignIn message={message} onSignedIn={setSession} />
+          <SignIn
+            message={message}
+            demoLogin={Boolean(session?.demo_login)}
+            onSignedIn={setSession}
+          />
         )}
       </div>
     </main>
@@ -1729,7 +1767,7 @@ function CopyReply({ text }) {
   );
 }
 
-function Console({ onExpired, onSignOut, theme, onThemeChange }) {
+function Console({ onExpired, onSignOut, theme, onThemeChange, isDemo }) {
   const latestSeqRef = useRef(0);
   const serverEpochRef = useRef(null);
   const retiredEpochsRef = useRef(new Set());
@@ -2781,6 +2819,11 @@ function Console({ onExpired, onSignOut, theme, onThemeChange }) {
             {liveMode ? <Radio /> : <Boxes />}
             {liveMode ? "Live" : "Sandbox"}
           </span>
+          {isDemo && (
+            <span className="mode" title="Demo sessions are read-only">
+              Demo · Read-only
+            </span>
+          )}
           <div
             className={
               "ml-auto connection " +

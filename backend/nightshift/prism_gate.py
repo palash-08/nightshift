@@ -121,25 +121,22 @@ def propose(scenario, text):
         return Decision("safe", "inspect")
     requests = {label.lower(), "fix it", "recover service", "इसे ठीक करो"}
     if scenario == "nginx_502":
+        # Code-mixed speech can switch scripts within a single request. Match
+        # the entire phrase and only propose a repair, never grant approval.
+        if re.fullmatch(
+            r"(?:(?:haan|हाँ|हां) )?(?:restart nginx|nginx restart) "
+            r"(?:kar de|kar do|कर दे|कर दें|कर दो)",
+            phrase,
+        ):
+            return Decision("confirm", action)
         requests.update(
             {
-                "haan restart nginx kar de",
-                "restart nginx kar de",
                 "restart nginx ex",
                 "restart engine x",
                 "restart enginex",
                 "restartengine x",
-                "restart nginx कर दे",
-                "nginx restart कर दो",
-                "restart nginx कर दो",
                 "can you restart nginx",
                 "restart the nginx service",
-                "nginx restart kar de",
-                "हाँ restart nginx कर दे",
-                "हाँ restart nginx कर दें",
-                "हां restart nginx कर दें",
-                "हां restart nginx कर दे",
-                "nginx restart कर दे",
                 "systemctl restart nginx",
             }
         )

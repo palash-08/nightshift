@@ -188,6 +188,7 @@ class Security:
 def create_app(provider=None, *, monitor=None):
     if monitor:
         from .monitor import (
+            DEMO_SESSION_TTL,
             OPERATOR,
             SESSION_COOKIE,
             SESSION_TTL,
@@ -286,28 +287,45 @@ def create_app(provider=None, *, monitor=None):
                 ok = False
         return JSONResponse({"ok": ok}, 200 if ok else 503)
 
-    def session_status(authenticated, via_cookie):
+    demo_login = bool(monitor and os.getenv("NIGHTSHIFT_DEMO_LOGIN") == "1")
+
+    def session_status(authenticated, via_cookie, role=None):
+        effective_role = (
+            role if (monitor and authenticated and role in {"operator", "demo"}) else None
+        )
+        if monitor and authenticated and effective_role is None:
+            effective_role = "operator"
         return {
             "authenticated": authenticated,
             "auth_required": bool(monitor),
-            "username": OPERATOR if monitor and authenticated else None,
+            "username": (
+                ("demo" if effective_role == "demo" else OPERATOR)
+                if monitor and authenticated
+                else None
+            ),
+            "role": effective_role,
             "via_cookie": via_cookie,
+            "demo_login": demo_login,
         }
 
     @app.get("/api/auth/session")
     async def session(request: Request):
         if not monitor:
             return session_status(True, False)
-        return session_status(request.state.authenticated, request.state.via_cookie)
+        return session_status(
+            request.state.authenticated,
+            request.state.via_cookie,
+            getattr(request.state, "role", None),
+        )
 
     if monitor:
 
-        def session_cookie(request, response, token):
+        def session_cookie(request, response, token, max_age=SESSION_TTL):
             proto = request.headers.get("x-forwarded-proto", request.url.scheme)
             response.set_cookie(
                 SESSION_COOKIE,
                 token,
-                max_age=SESSION_TTL if token else 0,
+                max_age=max_age if token else 0,
                 path="/",
                 secure=proto.split(",")[0].strip().lower() == "https",
                 httponly=True,
@@ -329,8 +347,20 @@ def create_app(provider=None, *, monitor=None):
             if not (valid_user and valid_password):
                 failures.throttled(request.scope, record_failure=True)
                 raise HTTPException(401, "Invalid username or password.")
-            session_cookie(request, response, room.create_session())
-            return session_status(True, True)
+            session_cookie(request, response, room.create_session("operator"))
+            return session_status(True, True, "operator")
+
+        @app.post("/api/auth/demo")
+        async def demo_signin(request: Request, response: Response):
+            if not demo_login:
+                raise HTTPException(404, "Demo sign-in is disabled.")
+            session_cookie(
+                request,
+                response,
+                room.create_session("demo"),
+                max_age=DEMO_SESSION_TTL,
+            )
+            return session_status(True, True, "demo")
 
         @app.post("/api/auth/logout")
         async def logout(request: Request, response: Response):
@@ -362,8 +392,12 @@ def create_app(provider=None, *, monitor=None):
             return await room.briefing(data.lang if data else "en-IN")
 
         @app.post("/api/monitors/prompt")
-        async def prompt_monitor(data: PromptRequest):
-            return await room.prompt(data.text, data.revision)
+        async def prompt_monitor(data: PromptRequest, request: Request):
+            return await room.prompt(
+                data.text,
+                data.revision,
+                read_only=(getattr(request.state, "role", "operator") == "demo"),
+            )
 
         @app.post("/api/monitors/{monitor_id}/pause")
         async def pause_monitor(monitor_id: str, data: RevisionRequest | None = None):

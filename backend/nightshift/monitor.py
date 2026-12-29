@@ -119,6 +119,7 @@ class Settings:
 
 SESSION_COOKIE = "nightshift_session"
 SESSION_TTL = 604800
+DEMO_SESSION_TTL = 3600
 OPERATOR = "nightshift"
 
 
@@ -194,7 +195,10 @@ class Access:
         method = scope.get("method")
         if scope["type"] == "http" and (
             (method in {"GET", "HEAD"} and public_shell(path))
-            or (method == "POST" and path in {"/api/auth/login", "/api/auth/logout"})
+            or (
+                method == "POST"
+                and path in {"/api/auth/login", "/api/auth/logout", "/api/auth/demo"}
+            )
         ):
             return await self.app(scope, receive, send)
 
@@ -211,12 +215,17 @@ class Access:
             authenticated = secrets.compare_digest(authorization, expected)
         else:
             token = connection.cookies.get(SESSION_COOKIE)
-            via_cookie = self.room.valid_session(token)
-            authenticated = via_cookie or (
+            role = self.room.session_role(token)
+            via_cookie = role is not None
+            basic_ok = (
                 bool(authorization)
                 and not self.failures.throttled(scope)
                 and secrets.compare_digest(authorization, self.operator)
             )
+            if basic_ok:
+                role = "operator"
+            authenticated = via_cookie or basic_ok
+            connection.state.role = role
             if method == "GET" and path == "/api/auth/session":
                 if authorization and not authenticated:
                     self.failures.throttled(scope, record_failure=True)
@@ -239,6 +248,41 @@ class Access:
                 401,
                 headers={"WWW-Authenticate": "Bearer"} if agent or orchestrator else {},
             )(scope, receive, send)
+        if not (agent or orchestrator) and role == "demo":
+            allowed_ws = scope["type"] == "websocket" and path == "/api/live"
+            allowed_read = (
+                scope["type"] == "http"
+                and method in {"GET", "HEAD"}
+                and (
+                    path
+                    in {
+                        "/api/auth/session",
+                        "/api/state",
+                        "/api/monitors",
+                        "/api/export/postmortem",
+                    }
+                    or path.startswith("/api/speech/")
+                )
+            )
+            allowed_post = (
+                scope["type"] == "http"
+                and method == "POST"
+                and path
+                in {
+                    "/api/auth/logout",
+                    "/api/briefing",
+                    "/api/monitors/prompt",
+                    "/api/transcribe",
+                }
+            )
+            if not (allowed_ws or allowed_read or allowed_post or public_shell(path)):
+                if scope["type"] == "websocket":
+                    return await send({"type": "websocket.close", "code": 4403})
+                return await PlainTextResponse(
+                    '{"detail":"Demo accounts are read-only."}',
+                    403,
+                    media_type="application/json",
+                )(scope, receive, send)
         await self.app(scope, receive, send)
 
 
@@ -483,7 +527,8 @@ class MonitorRoom(Room):
             token_hash TEXT PRIMARY KEY,
             pw_tag TEXT NOT NULL,
             created_at REAL NOT NULL,
-            expires_at REAL NOT NULL
+            expires_at REAL NOT NULL,
+            role TEXT NOT NULL DEFAULT 'operator'
           );
           CREATE TABLE IF NOT EXISTS incidents(
             id TEXT PRIMARY KEY,
@@ -665,37 +710,54 @@ class MonitorRoom(Room):
             await asyncio.gather(self.investigation, return_exceptions=True)
         self.db.close()
 
-    def create_session(self):
+    def _ensure_session_role_column(self):
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
+        if "role" not in cols:
+            with self.db:
+                self.db.execute(
+                    "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'operator'"
+                )
+
+    def create_session(self, role="operator"):
+        if role not in {"operator", "demo"}:
+            raise ValueError("Invalid session role")
+        self._ensure_session_role_column()
         token = secrets.token_urlsafe(32)
         now = time.time()
+        ttl = DEMO_SESSION_TTL if role == "demo" else SESSION_TTL
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions(token_hash, pw_tag, created_at, expires_at) VALUES(?,?,?,?)",
+                "INSERT INTO sessions(token_hash, pw_tag, created_at, expires_at, role) VALUES(?,?,?,?,?)",
                 (
                     sha256(token.encode()).hexdigest(),
                     sha256(self.settings.password.encode()).hexdigest(),
                     now,
-                    now + SESSION_TTL,
+                    now + ttl,
+                    role,
                 ),
             )
         return token
 
-    def valid_session(self, token):
+    def session_role(self, token):
         if not token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-            return False
+            return None
+        self._ensure_session_role_column()
         row = self.db.execute(
-            "SELECT pw_tag, expires_at FROM sessions WHERE token_hash=?",
+            "SELECT pw_tag, expires_at, role FROM sessions WHERE token_hash=?",
             (sha256(token.encode()).hexdigest(),),
         ).fetchone()
         if not row:
-            return False
+            return None
         if (
             row[1] <= time.time()
             or row[0] != sha256(self.settings.password.encode()).hexdigest()
         ):
             self.revoke_session(token)
-            return False
-        return True
+            return None
+        return row[2] if row[2] in {"operator", "demo"} else "operator"
+
+    def valid_session(self, token):
+        return self.session_role(token) is not None
 
     def revoke_session(self, token):
         with self.db:
@@ -2186,7 +2248,7 @@ class MonitorRoom(Room):
             items.append(f"{prefix}{m['name']} ({state})")
         return f"Watching {len(items)}: " + ", ".join(items) + "."
 
-    async def handle_monitor_prompt(self, text, revision=None):
+    async def handle_monitor_prompt(self, text, revision=None, *, read_only=False):
         raw = text.strip()
         if not raw:
             raise HTTPException(422, "Empty prompt")
@@ -2219,6 +2281,11 @@ class MonitorRoom(Room):
         if not parsed or parsed["intent"] == "none":
             return None
         intent = parsed["intent"]
+        if read_only and intent != "list_monitors":
+            raise HTTPException(
+                403,
+                "Demo accounts are read-only. Try asking about status, monitors, or a briefing.",
+            )
         if intent == "add_monitor":
             if not re.search(
                 r"(?i)\b(?:watch|monitor|track|add|alert|notify|dekh|nazar)\b|देख|नज़र|जोड़",
@@ -2255,7 +2322,9 @@ class MonitorRoom(Room):
             match.id, intent, revision, parsed.get("duration_sec", 0), prompt=raw
         )
 
-    async def prompt(self, text: str, revision: str | None = None) -> dict:
+    async def prompt(
+        self, text: str, revision: str | None = None, *, read_only: bool = False
+    ) -> dict:
         cleaned = text.strip()
         phrase = normalize(cleaned)
         languages = "|".join(BRIEFING_LANGUAGES)
@@ -2276,7 +2345,7 @@ class MonitorRoom(Room):
             self.expire()
             self.check_revision(revision)
             revision = self.revision
-        result = await self.handle_monitor_prompt(cleaned, revision)
+        result = await self.handle_monitor_prompt(cleaned, revision, read_only=read_only)
         if result:
             return result
         return await self._answer(cleaned, revision, in_call=False)

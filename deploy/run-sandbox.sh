@@ -83,6 +83,9 @@ if [[ ! -x "${ROOT}/.venv/bin/uvicorn" ]]; then
   echo "Missing ${ROOT}/.venv/bin/uvicorn; create .venv and install backend/requirements.txt first (see README.md Quick start)." >&2
   exit 1
 fi
+if [[ ! -r "${ROOT}/frontend/dist/index.html" ]]; then
+  echo "Warning: starting API only. To serve the console, run npm --prefix frontend ci && npm --prefix frontend run build from the repo root, then relaunch the sandbox." >&2
+fi
 
 cd "$ROOT"
 echo "Starting Nightshift sandbox controller at http://${HOST}:${PORT} (NIGHTSHIFT_MONITOR=0, in-memory room)" >&2

@@ -78,7 +78,7 @@ npm --prefix frontend run build
 
 Open `http://127.0.0.1:8000`. To enable live Sarvam calls, copy [`.env.example`](.env.example) to `.env`, set `SARVAM_API_KEY` (server-side only), and restart the controller.
 
-### 90-Second Chaos Sandbox
+### Chaos Sandbox
 
 Run [`deploy/run-sandbox.sh`](deploy/run-sandbox.sh) to start the in-memory sandbox (`NIGHTSHIFT_MONITOR=0`) on `http://127.0.0.1:8200`. It loads `SARVAM_API_KEY` privately from the environment, `.env`, or `/etc/nightshift/controller.env` without printing it, and refuses non-loopback binds unless explicitly overridden.
 
@@ -116,7 +116,7 @@ These exact checks run in [GitHub Actions CI](.github/workflows/ci.yml) on every
 
 ## Docs
 
-- [90-second demo script, X posts & submission copy](docs/demo-script.md)
+- [Recording workflow, timed script and submission copy](docs/demo-script.md)
 - [Private multi-host monitoring setup](docs/real-hosts.md)
 - [Android operator app (`1.2.0`, build `6`)](docs/android.md)
 - [Durable `pi-durable` sidecar](orchestrator/README.md)
